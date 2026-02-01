@@ -1,8 +1,8 @@
 ---
 layout: distill
-title: "Programming TPUs in JAX"
+title: "JAX 上的 TPU 编程"
 # permalink: /main/
-description: "How to use JAX to program TPUs efficiently! Much of this section is taken from <a href='https://jax.readthedocs.io/en/latest/jep/14273-shard-map.html'>here</a>. You can run the code examples in this section with free TPUs on <a href='https://colab.sandbox.google.com/'>Google Colab</a>."
+description: "如何用 JAX 高效地把 TPU 跑满！本节大量内容改写自 <a href='https://jax.readthedocs.io/en/latest/jep/14273-shard-map.html'>这篇</a>。你也可以在 <a href='https://colab.sandbox.google.com/'>Google Colab</a> 上用免费的 TPU 跑一跑文中的代码示例。"
 date: 2025-02-04
 future: true
 htmlwidgets: true
@@ -11,10 +11,10 @@ hidden: false
 section_number: 10
 
 previous_section_url: "../profiling"
-previous_section_name: "Part 9: Profiling"
+previous_section_name: "第 9 部分：性能分析"
 
 next_section_url: ../conclusion
-next_section_name: "Part 11: Conclusions"
+next_section_name: "第 11 部分：结语与延伸阅读"
 
 giscus_comments: true
 
@@ -51,12 +51,17 @@ authors:
 #     for hyperlinks within the post to work correctly.
 #   - please use this format rather than manually creating a markdown table of contents.
 toc:
-  - name: "How Does Parallelism Work in JAX?"
+  - name: "JAX 里的并行是怎么运作的？"
+    id: how-does-parallelism-work-in-jax
   - subsections:
-    - name: "Auto sharding mode"
-    - name: “Explicit sharding mode”
-    - name: "Manual sharding mode via shard_map"
-  - name: "Worked Problems"
+    - name: "自动分片模式"
+      id: auto-sharding-mode
+    - name: "显式分片模式"
+      id: explicit-sharding-mode
+    - name: "手动分片模式：shard_map"
+      id: manual-sharding-mode-via-shard_map
+  - name: "练习题"
+    id: worked-problems
 
 # Below is an example of injecting additional post-specific styles.
 # This is used in the 'Layouts' section of this post.
@@ -78,77 +83,76 @@ _styles: >
   }
 ---
 
-## How Does Parallelism Work in JAX?
+## JAX 里的并行是怎么运作的？ {#how-does-parallelism-work-in-jax}
 
-JAX supports three schools of thought for multi-device programming:
+在多设备并行编程这件事上，JAX 大致提供了三套思路：
 
-1. **Compiler, take the wheel!** Let the XLA compiler automatically partition arrays and decide what communication to add to facilitate a given program. This lets you take a program that runs on a single device and automatically run it on thousands without changing anything.
-2. **JAX, take the wheel!** Automatic parallelism is great, but sometimes the compiler does something crazy. Explicit sharding lets you write single-device code like usual, but have JAX handle sharding propagation (not the compiler). This means JAX can ask you for clarification when it's unclear what you want.
-3. **Just let me write what I mean, damnit!** While compilers are nice, they sometimes do the wrong thing and add communication you don't intend. Sometimes we want to be explicit about exactly what communication we intend to run.
+1. **编译器你来开！** 让 XLA 编译器自动把数组分片，并自动决定需要加什么通信才能让程序跑起来。这样你可以把一个单设备程序，几乎不改代码就扩到成千上万颗芯片上。
+2. **JAX 你来开！** 自动并行很爽，但编译器偶尔也会“整活”。显式分片让你照常写单设备代码，但由 JAX 来负责分片传播（而不是编译器）。这样，当你的意图不明确时，JAX 可以直接问你：你到底想要什么？
+3. **别替我猜，让我明写！** 编译器很强，但有时它会加你不想要的通信。某些场景下我们就想把通信写死：我只执行这些，不多也不少。
 
-| Mode | View? | Explicit sharding? | Explicit Collectives? |
+| 模式 | 视角 | 显式分片？ | 显式集合通信？ |
 |:---:|:---:|:---:|:---:|
-| Auto | Global | ❌ | ❌ |
-| Explicit | Global | ✅ | ❌ |
-| Manual | Per-device | ✅ | ✅ |
+| Auto | 全局 | ❌ | ❌ |
+| Explicit | 全局 | ✅ | ❌ |
+| Manual | 每设备 | ✅ | ✅ |
 
-Correspondingly, JAX provides APIs for each of these modes:
+对应地，JAX 也为这三种模式各提供了一套 API：
 
-1. `jax.jit` (with `Auto` mesh axes) lets you take any existing JAX function and call it with sharded inputs. JAX then uses XLA's [Shardy](https://openxla.org/shardy) compiler which automatically parallelizes the program. XLA will add communication for you (AllGathers, ReduceScatters, AllReduces, etc.) when needed to facilitate existing operations. While it isn't perfect, it usually does a decent job at automatically scaling your program to any number of chips without code changes.
-2. `jax.jit` with `Explicit` mesh axes looks similar to (1), but lets JAX handle the sharding propagation instead of XLA. That means the sharding of an array is actually part of the JAX type system, and JAX can error out when it detects ambiguous communication and lets the user resolve it.
-3. `jax.shard_map` is the more manual counterpart. You get a device-local view of the program and have to write any communication you want explicitly. Have a sharded array and want the whole thing on each device? Add a `jax.lax.all_gather`. Want to sum an array across your devices? Add a `jax.lax.psum` (an AllReduce). Programming is harder but far less likely to do something you don't want.
+1. `jax.jit`（mesh 轴是 `Auto`）允许你把任何现有的 JAX 函数直接拿来，用分片输入去调用。JAX 会走 XLA 的 [Shardy](https://openxla.org/shardy) 编译器，自动并行化你的程序。需要时，XLA 会替你插入通信（AllGather、ReduceScatter、AllReduce 等），让现有算子在多芯片上仍保持原语义。它并不完美，但大多数情况下确实能让你在不改代码的情况下，把程序扩到任意规模。
+2. `jax.jit`（mesh 轴是 `Explicit`）看起来跟 (1) 很像，但它把“分片传播”从 XLA 拉回到了 JAX 层：数组的 sharding 成了 JAX 类型系统的一部分。于是，当 JAX 检测到“这里该怎么通信”不明确时，它会在 trace 时直接报错，让用户补足信息。
+3. `jax.shard_map` 更偏手工：你看到的是每个设备的局部视图，想通信就得自己写。比如：有个分片数组，但你想每个设备都拿到全集？加个 `jax.lax.all_gather`。想跨设备求和？加个 `jax.lax.psum`（AllReduce）。写起来更费劲，但更不容易发生“编译器替你做了你不想要的事”。
 
-<h3 id="auto-sharding-mode">Auto sharding mode</h3>
+### 自动分片模式 {#auto-sharding-mode}
 
-`jax.jit` plays two roles inside JAX. As the name suggests, it "just-in-time" compiles a function from Python into bytecode (via XLA/HLO/LLO) so it runs faster. But if the input is sharded or the user specifies an `in_sharding` or `out_sharding`, it also lets XLA distribute the computation across multiple devices and add communication as needed. For example, here's how you could write a sharded matmul using `jax.jit`:
+`jax.jit` 在 JAX 里其实扮演两个角色。顾名思义，它会把 Python 函数“即时编译”（通过 XLA/HLO/LLO）成可执行字节码，让它跑得更快。另一方面，如果输入已经分片，或者你指定了 `in_sharding` / `out_sharding`，它也会让 XLA 把计算分配到多设备上，并在需要时自动加通信。举个例子，下面是一个用 `jax.jit` 写“分片矩阵乘”的方式：
 
 ```py
 import jax
 import jax.numpy as jnp
 
-# Running on a TPU v5e 4x2. This assigns names to the two physical axes of the hardware.
+# 运行在 TPU v5e 4x2 上：给硬件的两条物理轴起名。
 mesh = jax.make_mesh(axis_shapes=(4, 2), axis_names=('X', 'Y'))
 
-# This tells JAX to use this mesh for all operations, so you can just specify the PartitionSpec P.
+# 告诉 JAX：后续操作都在这张 mesh 上跑，这样你只要写 PartitionSpec P 即可。
 jax.set_mesh(mesh)
 
-# We create a matrix W and input activations In sharded across our devices.
+# 创建权重矩阵 W 和输入激活 In，并按指定方式分片到设备上。
 In = jnp.zeros((8, 2048), dtype=jnp.bfloat16, device=jax.NamedSharding(mesh, jax.P('X', 'Y')))
 W = jnp.zeros((2048, 8192), dtype=jnp.bfloat16, device=jax.NamedSharding(mesh, jax.P('Y', None)))
 
 def matmul_square(In, W):
   return jnp.einsum('bd,df->bf', jnp.square(In), W)
 
-# We can explicitly compile the sharded matmul function here. This adds all the
-# necessary comms (e.g. an AllReduce after the matmul).
+# 显式编译这个分片 matmul。它会插入必要的通信（比如 matmul 后面的 AllReduce）。
 jit_matmul = jax.jit(matmul_square, out_shardings=jax.P('X', None)).lower(In, W).compile()
 
 out = jit_matmul(In, W)
 ```
 
-This will run automatically with any sharding and partition the computation across our devices. **But what's actually happening at the hardware level?**
+这段代码会自动按照给定的分片把计算铺到多设备上。**但在硬件层面，它到底做了什么？**
 
-1. First we create In and W sharded across our devices<d-footnote>Notice how we did this.  This is one way to create an array with a particular sharding (i.e. by adding the device argument to the creation function). Another one is to create an array normally with `jnp.array(....)` and then do e.g. `jax.device_put(..., jax.P('x', 'y'))`.  Yet another is to write a function which creates the array you want, and jit-compile it with `out_shardings` being what you want.</d-footnote>. W is sharded 2-way along the contracting dimension, while In is sharded 4-way (along both the contracting and output dimensions). This corresponds to a sharding W[D<sub>Y</sub>, F] and In[B<sub>X</sub>, D<sub>Y</sub>], aka a kind of model and data parallelism.
-2. If we were running this locally (i.e. on one device), `matmul_square` would simply square the input and perform a simple matmul. But because we specify the `out_shardings` as `P('X', None)`, the output will be sharded along the batch but replicated across the model dimension and will require an AllReduce to compute.
+1. 首先我们创建了分片好的 In 和 W。<d-footnote>注意我们这里怎么做的：这是创建“带指定分片”的数组的一种办法（在创建函数里传 `device`）。另一种是先用 `jnp.array(...)` 正常创建数组，然后再 `jax.device_put(..., jax.P('x', 'y'))`。还有一种是写一个“创建数组”的函数，然后 `jax.jit` 编译它，并在 `out_shardings` 里声明你想要的布局。</d-footnote>其中 W 沿缩并维度（contracting dimension）做 2 路分片，而 In 做了 4 路分片（同时沿缩并维度和输出维度）。这对应于 W[D<sub>Y</sub>, F] 与 In[B<sub>X</sub>, D<sub>Y</sub>] 的分片方式，也就是一种“模型并行 + 数据并行”的混合。
+2. 如果在单设备上跑，`matmul_square` 只会把输入平方一下，然后做一次普通 matmul。但因为我们指定了 `out_shardings=P('X', None)`，输出会沿 batch 维分片、沿模型维复制；为了把不同 shard 的部分和加起来，就需要一次 AllReduce。
 
-Using our notation from previous sections, this will likely do something like
+沿用前面章节的记号，这大致等价于：
 
 1. Out[B<sub>X</sub>, F] { U<sub>Y</sub> } = In[B<sub>X</sub>, D<sub>Y</sub>] \*<sub>D</sub> W[D<sub>Y</sub>, F]
 2. Out[B<sub>X</sub>, F] = **AllReduce**(Out[B<sub>X</sub>, F] { U<sub>Y</sub> })
 
-`jax.jit` will add this for us automatically! We can actually print the HLO with `jit_matmul.as_text()` and see the following HLO (abbreviated dramatically):
+`jax.jit` 会自动替你加上这一步！你甚至可以用 `jit_matmul.as_text()` 打印 HLO，看它到底生成了什么（这里做了大量省略）：
 
 ```py
-# This fusion is the actual matmul of the sharded inputs and matrix
+# 这个 fusion 就是分片输入与权重的实际 matmul
 %fusion = bf16[2,8192]{1,0:T(4,128)(2,1)S(1)} fusion(bf16[2,1024]{1,0:T(4,128)(2,1)} %param, bf16[8192,1024]{1,0:T(8,128)(2,1)S(1)} %copy-done)
 
-# We reduce the partially summed results across devices
+# 把各设备上的部分和做规约
 ROOT %AllReduce = bf16[2,8192]{1,0:T(4,128)(2,1)} AllReduce(bf16[2,8192]{1,0:T(4,128)(2,1)S(1)} %fusion)
 ```
 
-We can see the matmul (the fusion) and the AllReduce above. Pay particular attention to the shapes. `bf16[2, 1024]` is a local view of the activations, since our `batch_size=8` is split across 4 devices and our `d_model=2048` is likewise split 2 ways.
+你能在上面同时看到 matmul（fusion）与 AllReduce。尤其注意形状：`bf16[2, 1024]` 是激活的“局部视图”。因为 `batch_size=8` 被分到 4 个设备上，同时 `d_model=2048` 也被拆成了 2 份。
 
-**This is pretty magical!** No matter how complicated our program is, [Shardy](https://openxla.org/shardy) and jit will attempt to find shardings for all the intermediate activations and add communication as needed. With that said, Shardy has its flaws. It can make mistakes. Sometimes you'll look at a profile and notice something has gone wrong. A giant AllGather takes up 80% of the profile, where it doesn't need to. When this happens, we can try to correct the compiler by explicitly annotating intermediate tensors with `jax.lax.with_sharding_constraint`. For instance, with two matmuls I can force the intermediate activations to be sharded along the `y` dimension (not that this is a good idea) with the following:
+**这确实有点像魔法。** 无论你的程序多复杂，[Shardy](https://openxla.org/shardy) + `jit` 都会尽量为所有中间激活推导出合适的分片，并在必要时插入通信。当然，Shardy 也会翻车：你可能 profile 一眼就发现不对——某个巨大的 AllGather 占了 80% 的时间，但明明不需要。遇到这种情况，你可以用 `jax.lax.with_sharding_constraint` 给某些中间张量强行“定调”。比如下面这个例子（不一定是个好主意）展示了如何把两次 matmul 中间的激活强制沿 `y` 维分片：
 
 ```py
 import jax
@@ -162,11 +166,11 @@ def matmul(x, Win, Wout):
   return jnp.einsum('bf,df->bd', hidden, Wout)
 ```
 
-This makes up about 60% of JAX parallel programming in the automatic partitioning world where you control the intermediate shardings via `jax.lax.with_sharding_constraint`. But "compiler tickling" is famously not a fun programming model. You could annotate every intermediate variable and still not know if you'll get the right outcome. Instead, what if JAX itself could handle and control sharding propagation?
+在“自动分片”那套世界观里，你会花相当多的时间用 `jax.lax.with_sharding_constraint` 来调中间张量的布局。但这种“挠编译器痒痒”的编程体验公认很折磨：你可以给每个中间变量都标注一遍，还是不确定最终结果是否符合预期。那换个角度：如果让 JAX 自己来做分片传播、并让它能更严格地要求“你把话说清楚”呢？
 
-<h3 id="explicit-sharding-mode">Explicit sharding mode</h3>
+### 显式分片模式 {#explicit-sharding-mode}
 
-Explicit sharding (or “sharding in types”) looks a lot like automatic sharding, but sharding propagation happens at the JAX level! Each JAX operation has a sharding rule that takes the shardings of the op's arguments and produces a sharding for the op's result. You can see the resulting sharding using `jax.typeof`:
+显式分片（也叫“类型里带分片”，sharding in types）看起来和自动分片很像，但关键区别是：分片传播发生在 JAX 层，而不是 XLA 里！JAX 的每个算子都有一条 sharding 规则：给定输入的 sharding，推导输出应该怎么分片。你可以用 `jax.typeof` 在 trace 时看到推导结果：
 
 ```py
 import jax
@@ -174,11 +178,11 @@ import jax.numpy as jnp
 import jax.sharding as shd
 import numpy as np
 
-# Running on a TPU v5e 2x2. This assigns names to the two physical axes of the hardware.
+# 运行在 TPU v5e 2x2 上：给硬件的两条物理轴起名。
 mesh = jax.make_mesh(axis_shapes=(2, 2), axis_names=('X', 'Y'),
                                        axis_types=(shd.AxisType.Explicit, shd.AxisType.Explicit))
 
-# This tells JAX to use this mesh for all operations, so you can just specify the PartitionSpec P.
+# 告诉 JAX：后续操作都在这张 mesh 上跑，这样你只要写 PartitionSpec P 即可。
 jax.set_mesh(mesh)
 
 x = jax.device_put(np.arange(16).reshape(8, 2), jax.P('X', 'Y'))
@@ -193,10 +197,10 @@ def f(x):
 f(x)
 ```
 
-As you can see, JAX propagated the sharding from input (`x`) to output (`x`) which are inspectable at trace-time via `jax.typeof`. For most operations these rules are simple and obvious because there's only one reasonable choice (e.g. elementwise ops retain the same sharding). But for some operations it's ambiguous how to shard the result in which case JAX throws a trace-time error and we ask the programmer to provide an `out_sharding` argument explicitly (e.g. jnp.einsum, jnp.reshape, etc). Let's see another example where you have conflicts:
+你可以看到：JAX 把输入 `x` 的 sharding 传播到了输出 `out` 上，而且我们可以用 `jax.typeof` 在 trace 时把它打印出来。对大多数算子来说，这些规则都很直观，因为“合理选择”基本只有一个（比如逐元素算子通常就沿用输入的分片）。但也有一些算子会出现歧义：输出到底该怎么分？这时 JAX 会在 trace 时直接抛错，让程序员显式提供 `out_sharding`（比如 `jnp.einsum`、`jnp.reshape` 等）。下面是一个会发生冲突的例子：
 
 ```py
-# We create a matrix W and input activations In sharded across our devices.
+# 创建权重矩阵 W 和输入激活 In，并按指定方式分片到设备上。
 In = jnp.zeros((8, 2048), dtype=jnp.bfloat16, out_sharding=jax.P('X', 'Y'))
 W = jnp.zeros((2048, 8192), dtype=jnp.bfloat16, out_sharding=jax.P('Y', None))
 
@@ -206,16 +210,16 @@ def matmul_square(In, W):
   print(jax.typeof(W))  # bfloat16[2048@Y, 8192]
   return jnp.einsum('bd,df->bf', jnp.square(In), W)
 
-matmul_square(In, W)  # This will error
+matmul_square(In, W)  # 这里会报错
 ```
 
-This code errors with `Contracting dimensions are sharded and it is ambiguous how the output should be sharded. Please specify the output sharding via the `out_sharding` parameter. Got lhs_contracting_spec=('Y',) and rhs_contracting_spec=('Y',)`
+这段代码会报：`Contracting dimensions are sharded and it is ambiguous how the output should be sharded. Please specify the output sharding via the `out_sharding` parameter. Got lhs_contracting_spec=('Y',) and rhs_contracting_spec=('Y',)`
 
-This is awesome because how the output of einsum should be sharded is ambiguous. The output sharding can be:
-* P('X', 'Y') which will induce a reduce-scatter or
-* P('X', None) which will induce an all-reduce
+这很棒，因为 einsum 的输出 sharding 的确是有歧义的。比如输出可以是：
+* P('X', 'Y')，会诱发一次 reduce-scatter；或者
+* P('X', None)，会诱发一次 all-reduce。
 
-Unlike Auto mode, explicit mode errors out when it detects ambiguous communication and requires the users to resolve it. So here you can do:
+和 Auto 模式不同，Explicit 模式一旦检测到“通信语义不明确”，就会直接报错让你来拍板。于是你可以这样写：
 
 ```py
 @jax.jit
@@ -226,13 +230,13 @@ out = matmul_square(In, W)
 print(jax.typeof(out))  # bfloat16[8@X,8192@Y]
 ```
 
-Auto mode and Explicit mode can be composed via `jax.sharding.auto_axes` and `jax.sharding.explicit_axes` APIs. This is a [great doc to read](https://docs.jax.dev/en/latest/notebooks/explicit-sharding.html) for more information.
+Auto 模式与 Explicit 模式还可以通过 `jax.sharding.auto_axes` 与 `jax.sharding.explicit_axes` 组合使用。更详细的说明可以看这份很不错的文档：[explicit sharding](https://docs.jax.dev/en/latest/notebooks/explicit-sharding.html)。
 
-<h3 id="manual-sharding-mode-via-shard_map">shard_map: explicit parallelism control over a program</h3>
+### 手动分片模式：shard_map {#manual-sharding-mode-via-shard_map}
 
-While Shardy is the "compiler take the wheel" mode, jax [shard_map](https://jax.readthedocs.io/en/latest/jep/14273-shard-map.html) puts everything in your hands. You specify the sharding of the inputs, like in jax.jit, but then you write all communication explicitly. Whereas `jax.jit` leaves you with a global cross-device view of the program, `shard_map` gives you a local per-device view.
+如果说 Shardy 是“编译器你来开”的模式，那 JAX 的 [shard_map](https://jax.readthedocs.io/en/latest/jep/14273-shard-map.html) 就是把方向盘完全交回你手里：你和 `jax.jit` 一样要指定输入如何分片，但随后所有通信都需要你显式写出来。`jax.jit` 给你的是跨设备的全局视角，而 `shard_map` 给你的是“每设备视角”的局部程序。
 
-Here's an example. Try to reason about what this function does:<d-footnote>If you want to play with this yourself in a colab by emulating a mesh, you can do so using the following cell `import jax; jax.config.update('jax_num_cpu_devices', 8)`</d-footnote>
+看个例子。先别跑，试着想想这个函数到底做了什么：<d-footnote>如果你想在 Colab 里自己玩（用 CPU 模拟 mesh），可以用这个 cell：`import jax; jax.config.update('jax_num_cpu_devices', 8)`。</d-footnote>
 
 ```py
 import jax
@@ -244,7 +248,7 @@ jax.set_mesh(mesh)
 
 x = jnp.arange(0, 512, dtype=jnp.int32, out_sharding=jax.P(('x', 'y')))
 
-# This function will operate on 1/8th of the array.
+# 这个函数每次只会在数组的 1/8 上运行。
 @jax.shard_map(in_specs=jax.P(('x', 'y')), out_specs=jax.P())
 def slice_and_average(x):
   assert x.shape == (512 // 8,)
@@ -254,20 +258,20 @@ out = slice_and_average(x)
 assert out.shape == (4,)
 ```
 
-**What does this do?** `slice_and_average` is run on each TPU with 1/8th of the array, from which we slice the first 4 elements and average them across the full mesh. This means we're effectively doing `mean(x[:4], x[64:68], x[128:132], …)`. This is pretty cool, because that's not an easy operation to express in JAX otherwise.
+**它做了什么？** `slice_and_average` 在每颗 TPU 上都会运行一次，但每颗 TPU 只看到数组的 1/8。它会取这 1/8 里的前 4 个元素，然后把它们在整个 mesh 上做平均。也就是说，我们等价在做：`mean(x[:4], x[64:68], x[128:132], …)`。挺酷的，因为这在 JAX 里并不是很好表达的一类操作。
 
-**Why do this instead of jax.jit?** If we'd used `jax.jit`, `slice_and_average` would have seen a global view of the array (the full `[512,]` array). We'd have had to slice out this non-uniform slice and then perform an average which XLA would have had to interpret correctly. XLA might have added the wrong communication or gotten confused. Here we see the local view and write only the communication we need.
+**为什么不直接用 `jax.jit`？** 如果用 `jax.jit`，`slice_and_average` 看到的是数组的全局视角（完整的 `[512,]`）。你得先切出一段“非均匀”的子切片，再做平均；XLA 还得自己理解你到底想要什么通信。它可能会加错通信，或者直接懵掉。在 `shard_map` 下，我们看到的是局部视图，只写我们需要的那一点点通信。
 
-**Example [Collective Matmul]:** To take a more realistic example, say we want to implement model parallelism where the activations are initially model sharded, i.e. A[B<sub>X</sub>, D<sub>Y</sub>] \* W[D, F<sub>Y</sub>] -> Out[B<sub>X</sub>, F<sub>Y</sub>]. Naively, we would do this by AllGathering A first followed by a local matrix multiplication:
+**例子（collective matmul）：** 再来一个更贴近真实系统的例子：假设我们要做模型并行，激活一开始是按模型维分片的，也就是 A[B<sub>X</sub>, D<sub>Y</sub>] \* W[D, F<sub>Y</sub>] -> Out[B<sub>X</sub>, F<sub>Y</sub>]。朴素做法是先把 A 做 AllGather，然后再做一次本地矩阵乘：
 
 1. A[B<sub>X</sub>, D] = **AllGather**<sub>Y</sub>(A[B<sub>X</sub>, D<sub>Y</sub>])
 2. Out[B<sub>X</sub>, F<sub>Y</sub>] = A[B<sub>X</sub>, D] *<sub>D</sub> W[D, F<sub>Y</sub>]
 
-Sadly, this is bad because it doesn't allow us to overlap the communication with the computation. Overlapping them can be done with a "collective matmul", as described in [Wang et al. 2023](https://dl.acm.org/doi/pdf/10.1145/3567955.3567959). The algorithm is basically as follows:
+但这很糟，因为它没法把通信和计算重叠起来。而重叠通信与计算的典型方法叫 **collective matmul**，在 [Wang 等人 2023](https://dl.acm.org/doi/pdf/10.1145/3567955.3567959) 里有介绍。算法大意是：
 
-* For each Y shard, perform a matmul of the local chunk of A with the local chunk of W, producing a result of shape `[B / X, F / Y]`. Simultaneously, permute A so you get the next chunk locally, perform the matmul, and sum the result.
+* 对每个 Y shard：用 A 的本地块与 W 的本地块做一次 matmul，得到形状 `[B / X, F / Y]` 的部分结果；同时，循环地置换（permute）A，让下一块数据来到本地，再做一次 matmul，把结果累加起来。
 
-We can implement that quite easily with `jax.shard_map`:
+用 `jax.shard_map` 实现起来很直接：
 
 ```py
 import functools
@@ -277,8 +281,8 @@ import jax.numpy as jnp
 import jax.sharding as shd
 import numpy as np
 
-# This is intended to run on a TPU v5e-8 runtime. If you can't get this,
-# try setting jax.config.update('jax_num_cpu_devices', 8).
+# 这段代码假设跑在 TPU v5e-8 上。如果你拿不到这个环境，
+# 可以尝试设置：jax.config.update('jax_num_cpu_devices', 8)。
 #
 mesh = jax.make_mesh(axis_shapes=(2, 4), axis_names=('X', 'Y'),
                                        axis_types=(shd.AxisType.Explicit, shd.AxisType.Explicit))
@@ -296,8 +300,8 @@ def matmul(lhs, rhs):
   return lhs @ rhs
 
 def collective_matmul_allgather_lhs_contracting(lhs, rhs):
-  # lhs is the looped operand; rhs is the local operand
-  axis_size = jax.lax.axis_size('Y')  # axis_size = 4 for this example
+  # lhs 是循环移动的那个 operand；rhs 是本地块
+  axis_size = jax.lax.axis_size('Y')  # 这个例子里 axis_size = 4
   idx = jax.lax.axis_index('Y')
 
   chunk_size = lhs.shape[1]
@@ -306,9 +310,9 @@ def collective_matmul_allgather_lhs_contracting(lhs, rhs):
   def f(i, carrys):
     accum, lhs = carrys
     rhs_chunk = jax.lax.dynamic_slice_in_dim(rhs, (idx + i) % axis_size * chunk_size, chunk_size)
-    # Matmul for a chunk
+    # 对一个 chunk 做 matmul
     update = lhs @ rhs_chunk
-    # Circular shift to the left
+    # 循环左移（circular shift）
     lhs = jax.lax.ppermute(
         lhs,
         axis_name='Y',
@@ -320,7 +324,7 @@ def collective_matmul_allgather_lhs_contracting(lhs, rhs):
   accum = jax.lax.pvary(accum, ('X', 'Y'))
   accum, lhs = jax.lax.fori_loop(0, axis_size - 1, f, (accum, lhs), unroll=True)
 
-  # Compute the last chunk after the final permute to leave lhs in the state we found it
+  # 最后一个 chunk：在最终 permute 之后再算，保证 lhs 回到初始状态
   i = axis_size - 1
   rhs_chunk = jax.lax.dynamic_slice_in_dim(rhs, (idx + i) % axis_size * chunk_size, chunk_size)
   update = lhs @ rhs_chunk
@@ -336,31 +340,31 @@ expected_out = matmul(A, W)
 np.testing.assert_array_equal(shmapped_out, expected_out)
 ```
 
-This is pretty neat! We can benchmark this and see that it's also a lot faster! [Here's](https://imgur.com/a/e9I6SrM) the profile with the default jit matmul which takes 311us with a big blocking AllGather at the beginning:
+挺漂亮对吧？我们甚至可以 bench 一下，会发现它真的快了很多！这是默认的 `jax.jit` matmul profile：它要 311us，并且一开始有个很大的阻塞式 AllGather：([链接](https://imgur.com/a/e9I6SrM))
 
 {% include figure.liquid path="assets/img/not-overlapped.png" class="img-fluid" %}
 
-And [here's](https://imgur.com/a/21iy0Sv) the version above that takes 244 us. You can see the profile doesn't have the AllGather. It's all useful work! Our FLOPs utilization is also a lot higher.
+而上面这个实现是 244us（[链接](https://imgur.com/a/21iy0Sv)）。你会发现 profile 里几乎看不到 AllGather 了：全是有用工作！FLOPs 利用率也更高。
 
 {% include figure.liquid path="assets/img/overlapped.png" class="img-fluid" %}
 
-It's also worth noting that the matmul time with no sharding on the contracting dimension is [224us](https://imgur.com/a/i3gNKfq), so we're remarkably close to the unsharded baseline here. This is a good example of the kind of performance engineering you might end up doing to improve TPU utilization. For more `shard_map` examples, [this note is great](https://jax.readthedocs.io/en/latest/notebooks/shard_map.html#example-1-all-gather-on-one-side).
+顺带一提：如果缩并维度完全不分片，matmul 时间大约是 [224us](https://imgur.com/a/i3gNKfq)。也就是说，我们已经非常接近“不分片基线”了。这就是你在实际项目里可能会做的一类性能工程：为了把 TPU 利用率拉满，手工把通信和计算重叠起来。更多 `shard_map` 的例子也可以看这篇：[shard_map notebook](https://jax.readthedocs.io/en/latest/notebooks/shard_map.html#example-1-all-gather-on-one-side)。
 
-Now here are a couple of useful worked problems to try and implement using `jax.jit` or `shard_map`!
+下面给几道很实用的练习题，你可以尝试用 `jax.jit` 或 `shard_map` 把它们实现出来！
 
-## Worked Problems
+## 练习题 {#worked-problems}
 
-Here are some random JAX-related problems. I'll add some more later. For all of these, you'll need some number of TPUs in a Colab. You can use a public Colab with TPUv2-8. From now on, we'll assume you have N devices available.
+下面是一些和 JAX 并行相关的“杂题”。之后我可能会再补几道。做这些题你需要在 Colab 上有一些 TPU（比如可以用公共的 TPUv2-8）。从这里开始，我们假设你有 N 个设备可用。
 
-**Problem 1:** Let **A** be an array of activations of shape float32[S<sub>X</sub>, D<sub>Y</sub>] with `X * Y = N`. Do the following:
+**题目 1：** 令 **A** 是一个激活数组，形状为 float32[S<sub>X</sub>, D<sub>Y</sub>]，并且 `X * Y = N`。请做：
 
-1. Write a function in JAX that computes the average within each `(X, Y)` shard, i.e. it returns an array of size [X, Y] where `arr[i, j]` is the average over shard `(i, j)`. Do this with both `jax.jit` and `shard_map`. Profile each and see how long they took. Was there any communication added? *Hint: there shouldn't be, but sometimes XLA adds it anyway.*
+1. 用 JAX 写一个函数，计算每个 `(X, Y)` shard 内部的平均值：返回一个 `[X, Y]` 的数组，其中 `arr[i, j]` 是 shard `(i, j)` 的平均。分别用 `jax.jit` 和 `shard_map` 做一次，并 profile 看各自耗时。有没有出现通信？*提示：理论上不该有，但 XLA 有时会自己加。*
 
-2. Write a function in JAX that returns roll(x, shift, axis=0) - x for some shift **within each shard X**. I'm not enough of a masochist to make you do this in jax.jit, so just do this with `shard_map`.
+2. 用 JAX 写一个函数，在每个 shard X 内计算 `roll(x, shift, axis=0) - x`（shift 自己任选）。我没那么狠，不要求你用 `jax.jit` 写这个；直接用 `shard_map` 即可。
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-Part 1: Here is a solution to part 1. Note the fairly complex reshapes we have to do for the `jax.jit` solution.
+**第 1 问：** 下面是一个参考解。注意 `jax.jit` 的实现里需要做不少 reshape。
 
 ```py
 import numpy as np
@@ -391,7 +395,7 @@ y2 = average_jit(x)
 np.testing.assert_array_equal(y1, y2)
 ```
 
-Part 2: Here is a similar solution to Part 2.
+**第 2 问：** 下面是一个类似的参考解。
 
 ```py
 import numpy as np
@@ -430,23 +434,23 @@ np.testing.assert_array_equal(y1, y2)
 
 {% enddetails %}
 
-**Problem 2:** Here we'll make a basic "mixture of experts" model together. Let **W**: float32[E<sub>X</sub>, D, F] be a set of E "expert" matrices. Let **A**: float32[S<sub>X</sub>, D] (our activations) and let **B**: int32[S<sub>X</sub>] be a set of "routing assignments" where B[i] is an integer in the range `[0, E)` telling us which matrix we want to process that activation. We want to write a function in JAX that returns `Out[i] = W[B[i]] @ A[i]`.
+**题目 2：** 下面我们来一起做一个简化版的 Mixture-of-Experts（MoE）。令 **W**: float32[E<sub>X</sub>, D, F] 是一组 E 个“专家矩阵”。令 **A**: float32[S<sub>X</sub>, D] 是激活；令 **B**: int32[S<sub>X</sub>] 是路由分配，其中 B[i] 是 `[0, E)` 的整数，表示第 i 个 token 应该走哪个专家。我们希望写一个函数：`Out[i] = W[B[i]] @ A[i]`。
 
-1. Let's start by ignoring sharding altogether. Make all of these tensors small enough so they fit in one device. Write a local implementation of this function. *Make sure you don't materialize an array of shape `[S, D, F]`! Hint: try sorting the tokens into a new buffer of shape `[E, S, D]` with some attention to masking (why do we need the second dimension to have size S?).*
+1. 先忽略分片：把所有张量设到单卡能装下，实现一个本地版本。*注意不要 materialize 出形状 `[S, D, F]` 的大数组！提示：可以把 token 按专家分组，写到一个形状 `[E, S, D]` 的新 buffer 里，并注意 mask（为什么第二维需要是 S？）。*
 
-2. If you just `jax.jit` the above method, something will happen. Profile this and see what communication it decided to do. How long does it take?
+2. 直接对 (1) 用 `jax.jit` 编译会发生一些事情。profile 一下：它决定加了什么通信？跑了多久？
 
-3. One problem you'll notice with the above is that it likely gathers the full set of activations **A** locally, i.e. AllGather<sub>X</sub>([S<sub>X</sub>, D]). Not only is this expensive communication-wise, it's also incredibly expensive memory-wise if we can't fit the full set of activations locally. Implement the above using `shard_map` and explicit communication.
+3. 你会发现一个问题：它很可能会把所有激活 **A** 先 gather 到本地，也就是 AllGather<sub>X</sub>([S<sub>X</sub>, D])。这不仅通信开销大，而且如果本地装不下完整激活，内存上也顶不住。请用 `shard_map` + 显式通信来实现：
 
-      1. For a first pass, it might be easiest to use a `jax.lax.all_gather` and reorder as in (a).
+      1. 第一版可以先用 `jax.lax.all_gather`，然后像 (1) 那样 reorder。
 
-      2. For a second pass, try to avoid materializing any array of size `[E, S, D]`, i.e. try to perform the computation in a ragged fashion using a `jax.lax.all_to_all` inside a `jax.lax.while_loop`. This way, you can avoid materializing the full activations and wasting compute on padding. How much faster is this than your original implementation?
+      2. 第二版尽量避免 materialize 任何 `[E, S, D]` 的数组：尝试在 `jax.lax.while_loop` 里配合 `jax.lax.all_to_all` 做“ragged”计算。这样你可以避免把 padding 算一遍，也避免把完整激活攒出来。相比第一版能快多少？
 
-4. Most MoEs route to multiple (k) experts and then average the result. Refactor the above to implement this. Let **B**: int32[S, k] in this case for the k experts to route to.
+4. 真实 MoE 通常会把一个 token 路由到多个（k）专家，然后对结果做平均。把上面改成这种情况：令 **B**: int32[S, k]。
 
-{% details Click here for the (partial) answer. %}
+{% details 点此查看（部分）答案 %}
 
-1/2. For part (1), you have a lot of choices. Here's one option that just iterates over the experts with masking.
+**第 1/2 问：** 做法很多。下面给一个“按专家循环 + mask”的简单方案：
 
 ```py
 def moe_local(W: jnp.ndarray, A: jnp.ndarray, B: jnp.ndarray) -> jnp.ndarray:
@@ -466,9 +470,9 @@ def moe_local(W: jnp.ndarray, A: jnp.ndarray, B: jnp.ndarray) -> jnp.ndarray:
     return output
 ```
 
-You can also use `jax.lax.ragged_dot` which will do something similar but more efficiently.
+你也可以用 `jax.lax.ragged_dot`，它会做类似的事情，但通常更高效。
 
-3. I'm only going to sketch the pseudocode here (if you have a clean solution feel free to add it):
+**第 3 问：** 这里只给一个伪代码级的思路（如果你有更干净的实现，欢迎补充）：
 
 ```py
 chunk_size = 128
@@ -481,18 +485,18 @@ def matmul(W, x, B):
   return concat(out)
 ```
 
-The basic idea is to iterate over chunks of the array, sort them and do an all_to_all, then do the local FLOPs.
+核心思路是：对数组分块（chunk），先按路由把它们 sort/pack，再做 all_to_all，然后做本地 FLOPs。
 
 {% enddetails %}
 
-**Problem 3:** The collective matmul example above is actually super relevant for real LLMs. Let's tweak the example to do the full Transformer stack.
+**题目 3：** 上面的 collective matmul 其实和真实 LLM 很相关。我们把例子改到“完整 Transformer 栈”的方向：
 
-1. As an exercise, let's start by implementing an AllReduce collective matmul, i.e. A[B<sub>X</sub>, D<sub>Y</sub>] \*<sub>D</sub> W[D<sub>Y</sub>, F] -> Out[B<sub>X</sub>, F]. Note that the output isn't replicated. The naive algorithm is discussed above, basically just a local matmul followed by an AllReduce. Try to make a comms overlapped "collective" version of this operation. *Hint: tile over the output dimension and feel free to use `jax.lax.psum` (aka AllReduce).* *Note: due to the way XLA handles this, it may not actually be faster than the baseline.*
+1. 先实现一个 AllReduce 的 collective matmul：A[B<sub>X</sub>, D<sub>Y</sub>] \*<sub>D</sub> W[D<sub>Y</sub>, F] -> Out[B<sub>X</sub>, F]。注意输出并没有被复制。朴素算法上面已经讲过：本地 matmul + AllReduce。请尝试实现一个“通信与计算重叠”的 collective 版本。*提示：可以沿输出维做 tile，并用 `jax.lax.psum`（也就是 AllReduce）。* *备注：受 XLA 的实现方式影响，它可能不会比基线更快。*
 
-2. The complement to the AllReduce collective matmul above is a ReduceScatter collective matmul, as in Tmp[B<sub>X</sub>, F<sub>Y</sub>] \*<sub>F</sub> W2[F<sub>Y</sub>, D] -> Out[B<sub>X</sub>, D<sub>Y</sub>]. This occurs in the down-projection matrix in a Transformer. Implement a collective, overlapped version of this in JAX. Be careful about passing only the minimal amount of data you need. *Hint: try permuting the result as you accumulate it.*
+2. 上面那个 AllReduce 版本的对偶（complement）是 ReduceScatter collective matmul：Tmp[B<sub>X</sub>, F<sub>Y</sub>] \*<sub>F</sub> W2[F<sub>Y</sub>, D] -> Out[B<sub>X</sub>, D<sub>Y</sub>]。它出现在 Transformer 的 down-projection 矩阵里。请用 JAX 实现一个通信与计算重叠的版本，并注意只传输你必须传的最小数据量。*提示：可以在累加结果时 permute。*
 
-3. Put these two together into an end-to-end Transformer block that performs In[B<sub>X</sub>, D<sub>Y</sub>] \*<sub>D</sub> W<sub>in</sub>[D, F<sub>Y</sub>] \*<sub>F</sub> W<sub>out</sub>[F<sub>Y</sub>, D] -> Out[B<sub>X</sub>, D<sub>Y</sub>] with overlapped communication.<d-footnote>As before, we can't do $W_{in} \cdot W_{out}$ first because of a non-linearity we've omitted here.</d-footnote> How much faster is this than a `jax.jit` implementation?
+3. 把这两个拼起来，实现一个端到端的 Transformer block：In[B<sub>X</sub>, D<sub>Y</sub>] \*<sub>D</sub> W<sub>in</sub>[D, F<sub>Y</sub>] \*<sub>F</sub> W<sub>out</sub>[F<sub>Y</sub>, D] -> Out[B<sub>X</sub>, D<sub>Y</sub>]，并让通信与计算重叠。<d-footnote>同前：因为这里省略了非线性，你不能先算 $W_{in} \cdot W_{out}$。</d-footnote> 它比 `jax.jit` 的实现快多少？
 
-**Problem 4:** All of the collective matmuls implemented above are unidirectional: they only permute in one direction. Rewrite the collective AllReduce matmul and the collective ReduceScatter matmuls to use bidirectional communication. How much faster are these?
+**题目 4：** 上面这些 collective matmul 都是单向的：只朝一个方向 permute。请把 AllReduce collective matmul 和 ReduceScatter collective matmul 都改成双向通信。能快多少？
 
-### That's all for Part 10. That's basically it! For final conclusions and further reading, click [here](../conclusion).
+### 第 10 部分到此为止。如果想看最后的总结与延伸阅读，点[这里](../conclusion)。

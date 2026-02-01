@@ -1,8 +1,8 @@
 ---
 layout: distill
-title: "Training LLaMA 3 on TPUs"
+title: "在 TPU 上训练 LLaMA 3"
 # permalink: /main/
-description: "Let's take a close look at how we'd train LLaMA 3 models on TPU v5p using what we've learned in the previous section. How big are they? How expensive is training in different configurations? How are they sharded? Let's work through some back-of-the-envelope estimates for how the previous sections map onto real models."
+description: "我们用上一节学到的东西，来仔细推一遍：如果要在 TPU v5p 上训练 LLaMA 3，会怎么做？模型到底有多大？不同配置下训练成本差多少？该怎么分片？我们会做一些“手算级”的估算，把前面章节的结论落到真实模型上。"
 date: 2025-02-04
 future: true
 htmlwidgets: true
@@ -11,10 +11,10 @@ hidden: false
 section_number: 6
 
 previous_section_url: "../training"
-previous_section_name: "Part 5: Training"
+previous_section_name: "第 5 部分：训练"
 
 next_section_url: ../inference
-next_section_name: "Part 7: Inference"
+next_section_name: "第 7 部分：推理"
 
 bibliography: main.bib
 
@@ -51,10 +51,10 @@ authors:
 #     for hyperlinks within the post to work correctly.
 #   - please use this format rather than manually creating a markdown table of contents.
 toc:
-  - name: "What does LLaMA 3 look like?"
-  - name: "Counting parameters and FLOPs"
-  - name: "How to shard LLaMA 3-70B for training"
-  - name: "Worked Problems"
+  - name: "LLaMA 3 长什么样？"
+  - name: "参数量与 FLOPs 怎么算"
+  - name: "训练时如何分片 LLaMA 3-70B"
+  - name: "练习题"
 
 # Below is an example of injecting additional post-specific styles.
 # This is used in the 'Layouts' section of this post.
@@ -76,13 +76,13 @@ _styles: >
   }
 ---
 
-_Our goal in this section is to apply results from the previous section to a very practical problem: training the LLaMA 3 family (herd) of models. Unlike the previous sections we want you to do a lot of this work yourself. For this reason, we've hidden the answers to each section so you can try to answer it first. Try grabbing a pen and doing it by hand!_
+_本节目标是把上一节的结论用到一个非常实际的问题上：训练 LLaMA 3 这一“家族（herd）”模型。和前面不同，我们希望你自己多动手算。为此，我们把每个小问题的答案都折叠起来，方便你先自己试一遍。拿起笔手算一轮，会很有收获！_
 
-### What does LLaMA 3 look like?
+### LLaMA 3 长什么样？
 
-The LLaMA-3 model family<d-cite key="llama3"></d-cite> includes 3 main models: LLaMA 3 8B, 70B, and 405B. We'll mostly focus on 70B, and leave 8B and 405B for you to explore in the problem section at the end. Here's the architecture for LLaMA 3-70B, taken from the LLaMA [HuggingFace page](https://huggingface.co/meta-llama/Meta-Llama-3-70B/blob/main/config.json).
+LLaMA-3 模型家族<d-cite key="llama3"></d-cite>主要包含 3 个模型：LLaMA 3 8B、70B 和 405B。我们主要聚焦 70B，把 8B 与 405B 留给你在最后的练习题里自行探索。下面是 LLaMA 3-70B 的架构参数，取自 LLaMA 的 [HuggingFace 页面](https://huggingface.co/meta-llama/Meta-Llama-3-70B/blob/main/config.json)。
 
-| **hyperparam**              | **value** |
+| **超参**                    | **取值** |
 | --------------------------- | --------- |
 | $$n_\text{layers}$$ (L)     | 80        |
 | $$d_\text{model}$$ (D)      | 8,192     |
@@ -92,122 +92,122 @@ The LLaMA-3 model family<d-cite key="llama3"></d-cite> includes 3 main models: L
 | $$d_\text{qkv}$$ (H)        | 128       |
 | $$n_\text{embeddings}$$ (V) | 128,256   |
 
-To highlight how easy this is to find, here's the config itself, along with a mapping:
+为了强调“这信息有多好找”，我们把 config 原文（以及对应关系）也贴在这里：
 
 {% include figure.liquid path="assets/img/llama-json.png" class="img-fluid" %}
 
-_It's useful to make a big table with these numbers for many different open-source LLMs, so you can quickly compare the design decisions they've made._
+_把这些数字为很多开源 LLM 做成一张大表非常有用：你能很快横向对比不同模型的设计取舍。_
 
-### Counting parameters and FLOPs
+### 参数量与 FLOPs 怎么算
 
-**Question:** From this table, can we calculate the LLaMA 3-70B parameter count? 🤫 Let's apply the content of [Section 4](../transformers) and see if we can get 70B!
+**问题：**只看这张表，你能算出 LLaMA 3-70B 的参数量吗？🤫 我们把[第 4 节](../transformers)的内容用起来，看看能不能算到 70B！
 
-| param            | formula                                                                                                                                           | count                                                        |
+| 参数项           | 公式                                                                                                                                              | 数量                                                        |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| FFW params       | d_model * d_ff * 3 (for SwiGLU gate, up, and down projections) * n_layers                                                                                         | 8,192 * 8,192 * 3.5 * 3 * 80 = **56.3e9**                    |
-| Vocab params     | 2 (input and output embeddings) * n_embeddings * d_model                                                                                          | 2 * 128,256 * 8,192 = **2.1e9**                              |
-| Attention params | n_layers * [ 2 (for q embedding and concatenated output projection) * d_model * n_heads * d_qkv + 2 (for k and v) * d_model * n_kv_heads * d_qkv] | 80 * (2 * 8,192 * 64 * 128 + 2 * 8,192 * 8 * 128) = **12e9** |
+| FFW 参数         | d_model * d_ff * 3（SwiGLU 的 gate/up/down 三个投影）* n_layers                                                                                                   | 8,192 * 8,192 * 3.5 * 3 * 80 = **56.3e9**                    |
+| 词表参数         | 2（输入/输出 embedding）* n_embeddings * d_model                                                                                                | 2 * 128,256 * 8,192 = **2.1e9**                              |
+| 注意力参数       | n_layers * [ 2（q 投影 + 拼接后的输出投影）* d_model * n_heads * d_qkv + 2（k 和 v）* d_model * n_kv_heads * d_qkv]                           | 80 * (2 * 8,192 * 64 * 128 + 2 * 8,192 * 8 * 128) = **12e9** |
 |                  |                                                                                                                                                   | 56.3e9 + 2.1e9 + 12e9 = **70.4e9**                           |
 
-That's great! We get the number we expect. You'll notice as expected that the FFW parameters totally dominate the overall parameter count, although attention is non-trivial.
+很好！我们得到了预期的数量。你也会发现：FFW（前馈/MLP）参数几乎统治了总参数量；注意力虽然没那么大，但也不算可以忽略。
 
-<p markdown=1 class="takeaway">**Takeaway**: The 3 big weight matrices in the MLP block are so much larger than all the other arrays in the Transformer that we can typically almost ignore all other parameters when reasoning about model memory or FLOPs. For LLaMA 3-70B, they represent 56B of 70B parameters.</p>
+<p markdown=1 class="takeaway">**要点：**MLP 块里的 3 张大权重矩阵，通常比 Transformer 里其他数组都大得多；所以当我们估算模型显存或 FLOPs 时，很多时候几乎可以先把其他参数忽略掉。对 LLaMA 3-70B 来说，这三张矩阵就占了 70B 参数里的 56B。</p>
 
-Let's look at FLOPs now! *Remember the general rules for training from [Section 4](../transformers).*
+接下来算 FLOPs！*请回忆[第 4 节](../transformers)里训练 FLOPs 的通用规则。*
 
-**Question:** How many FLOPs does LLaMA-3 perform per token per training step? _This helps us determine how expensive the whole training process will be._
+**问题：**训练时，LLaMA-3 每个 token、每个 step 大约要做多少 FLOPs？_这能帮我们估算整次训练到底有多贵。_
 
-{% details Click here for the answer, once you've thought about it! %}
+{% details 想一想后点此查看答案 %}
 
-**Answer**: As shown in [Section 4](../transformers), we do roughly $$6 \cdot \text{param count}$$ FLOPs per token, so here that's roughly `6 * 70e9 = 4.2e11` FLOPs / token. That's about half a TFLOP per token per step. Assuming we're compute-bound, this should take roughly `4.2e11 / 4.59E+14 = 1ms` on a single TPU v5p chip, assuming perfect FLOPs utilization.
-
-{% enddetails %}
-
-**Question:** LLaMA 3 was trained for about 15 trillion tokens. How many FLOPs is that total?
-
-{% details Click here for the answer, once you've thought about it! %}
-
-**Answer**: That's easy, it's just `4.2e11 * 15e12 = 6.3e24 FLOPs` total. 6.3 yottaFLOPs. That's a lot! On a single TPU this would take `6.3e24 / 4.59E+14 = 435 years`. That's also a lot!
+**答案：**如[第 4 节](../transformers)所示，训练时每个 token 约做 $$6 \cdot \text{参数量}$$ 次 FLOPs，所以这里大约是 `6 * 70e9 = 4.2e11` FLOPs/token——每个 token 每个 step 差不多半个 TFLOP。若假设算力受限、并且 FLOPs 利用率完美，那么在单颗 TPU v5p 上时间大约是 `4.2e11 / 4.59E+14 = 1ms`。
 
 {% enddetails %}
 
-**Question:** Let's say we wanted to train on a full TPU v5p pod with 16x20x28 = 8960 chips. How long would this take to train at 40% MFU in bfloat16, assuming we are compute-bound?
+**问题：**LLaMA 3 训练了大约 15 万亿（15T）token，总 FLOPs 是多少？
 
-{% details Click here for the answer, once you've thought about it! %}
+{% details 想一想后点此查看答案 %}
 
-**Answer**: We know that each TPU v5p can perform 4.59e14 FLOPs / second. At 40% MFU, this will take about `T = 6.3e24 / (8960 * 4.59e14 * 0.4) = 3.8e6 seconds`. **This is about 44 days!** That's fairly reasonable, assuming we can actually achieve 40% MFU.
-
-{% enddetails %}
-
-**Question:** LLaMA 3-70B was pretrained with a batch size of about 4M tokens. How many TPUs do we need at minimum to train with this batch size? _You can assume bfloat16 parameters and float32 optimizer state, and that you checkpoint gradients 4 times per layer._
-
-{% details Click here for the answer, once you've thought about it! %}
-
-**Answer**: This question is primarily asking about memory usage, since that's the only strict constraint on available compute. During training, we have three primary uses of HBM: model parameters, optimizer state, and gradient checkpoints. If we assume bfloat16 weights, float32 optimizer state, and a _very_ conservative gradient checkpointing scheme (4 times per layer), we have:
-
-| **Params** | 2 * 70GB | ~140GB |
-| **Optimizer State** | 8 * 70GB | ~560GB |
-| **Gradient Checkpoints** | 2 * 8192 * 4e6 * 4 * 80 | ~20.9TB |
-| **Total**                |                         | ~21.6TB |
-
-The total here is about 21.6TB. You notice that gradient checkpointing strongly dominates the memory picture, even with a very conservative checkpointing scheme. We could technically go to 1 checkpoint per layer, or do microbatching, but this is a reasonable picture. With these assumptions, since each TPU v5p has 96GB of HBM, we need `21.6e12 / 96e9 = 225` TPUs. That's not very much actually!
-
-*Why wouldn't we do this?* Well, because it would take us `44 days * 8960 / 225 = 1752 days` to train. That's nearly four years. **That's a lot.** Still, this makes it clear that we're using these large clusters not because we're bound by memory but rather because we need the extra FLOPs.
+**答案：**很简单：`4.2e11 * 15e12 = 6.3e24 FLOPs`，也就是 6.3 yottaFLOPs。这当然是个天文数字！如果只用一颗 TPU，要花 `6.3e24 / 4.59E+14 = 435 years`（435 年）——同样很离谱。
 
 {% enddetails %}
 
-**Question:** Under the same assumptions as the question above, if we use 8960 TPU v5p chips, how much memory will we use per-chip?
+**问题：**假设我们用一整套 TPU v5p pod（16×20×28 = 8960 颗芯片）来训练，并且 bfloat16 的 MFU 只有 40%（假设算力受限），训练要多久？
 
-{% details Click here for the answer, once you've thought about it! %}
+{% details 想一想后点此查看答案 %}
 
-**Answer**: Our total memory is still about 21.6TB, so per-chip we'll be using about 2.4GB per chip, which is basically nothing. If we did much more aggressive checkpointing, e.g. 12 checkpoints per layer, we'd still only be at 8GB per chip. We're nowhere near being memory bound during training at these scales.
-
-{% enddetails %}
-
-<p markdown=1 class="takeaway">**Takeaways**: It is technically possible to train even very large models on very small topologies, with the caveat that they will likely take a long time. Being able to calculate the total FLOPs of a training run allows us to ballpark its training time by assuming a modest MFU and a known topology.</p>
-
-### How to shard LLaMA 3-70B for training
-
-Let's stick to our setting from above and say we want to train LLaMA 3-70B with 4M token batch size (1024 sequences of length 4096 per batch) on a TPU v5p pod of 8960 chips. Let's discuss what the best sharding strategy is for this model.
-
-**Question:** Under the assumptions above, can we train our model with FSDP alone? To start, let's say we can't do any sequence/context parallelism. _This should be the first idea you have, since it's simple and will introduce no extra communication if it works._
-
-{% details Click here for the answer, once you've thought about it! %}
-
-**Answer**: This answer will be a little pedantic. As noted above, LLaMA 3-70B is initially trained with sequences of length 4K, so the batch size of 4M tokens gives us a *sequence batch size* of 1024. That means we can only really do pure data parallelism/FSDP up to 1024 chips _because that's how many sequences we have to do data parallelism over_. So the answer in the simple sense of "fully data parallelism with no extra communication" is no. The next question will answer a slightly less pedantic version of this.
+**答案：**每颗 TPU v5p 的峰值是 4.59e14 FLOPs/s。按 40% MFU 计算，时间约为 `T = 6.3e24 / (8960 * 4.59e14 * 0.4) = 3.8e6 seconds`。**大约 44 天！**如果我们真能做到 40% MFU，这是一个相当“合理”的训练时长。
 
 {% enddetails %}
 
-**Question:** Let's relax the requirement of not doing any sequence sharding. If we allow ourselves to do FSDP over both the batch _and_ sequence axes, can we train LLaMA 3-70B with only FSDP on 8960 chips?
+**问题：**LLaMA 3-70B 预训练时的 batch size 大约是 400 万（4M）token。要支持这个 batch size，最少需要多少 TPU？_你可以假设参数用 bfloat16、优化器状态用 float32，并且每层做 4 次梯度 checkpoint。_
 
-{% details Click here for the answer, once you've thought about it! %}
+{% details 想一想后点此查看答案 %}
 
-**Answer**: Now that we're allowing ourselves to do sequence/context parallelism as well, we can scale up way more. First let's calculate our per-device batch size. If we do 8960-way FSDP, we end with a per-TPU batch size of `4 * 1024 * 1024 / 8960 = 468 tokens`. We know from the previous section that we become ICI-bound by FSDP when $$\text{per device batch size} < 2550 / M_X$$. Since we can dedicate 3 axes here with a full 3D pod, this would give us a lower bound of 850, which we're well below. **So the answer is no, even with 3 axes. We would be solidly communication-bound.**
+**答案：**这道题本质是在问“显存够不够”，因为这是对可用算力的硬约束。训练时 HBM 主要花在三处：模型参数、优化器状态、梯度 checkpoint。若假设权重 bfloat16、优化器状态 float32，并采用一个 _非常_ 保守的 checkpoint 策略（每层 4 次），则：
+
+| **参数**         | 2 * 70GB                 | ~140GB  |
+| **优化器状态**   | 8 * 70GB                 | ~560GB  |
+| **梯度检查点**   | 2 * 8192 * 4e6 * 4 * 80   | ~20.9TB |
+| **总计**         |                          | ~21.6TB |
+
+总计约 21.6TB。你会发现：即便 checkpoint 策略已经很保守，梯度 checkpoint 仍然把内存占用“统治”了。我们当然可以把每层 checkpoint 降到 1 次，或做 microbatching，但这个数量级是合理的。按这个估算，每颗 TPU v5p 有 96GB HBM，因此需要 `21.6e12 / 96e9 = 225` 颗 TPU。其实不算多！
+
+*那为什么不就用这么点 TPU 呢？* 因为训练时间会变成 `44 days * 8960 / 225 = 1752 days`——差不多四年。**这就太久了。**但这也清楚地说明：我们使用大规模集群，更多是为了要额外的 FLOPs，而不是因为显存不够。
 
 {% enddetails %}
 
-**Question:** Now let's look at mixed tensor parallelism and FSDP. Does there exist some combination that lets us remain compute-bound? What amount of FSDP and tensor parallelism should we do if so?
+**问题：**在同样假设下，如果我们用 8960 颗 TPU v5p，那么每颗芯片平均要用多少内存？
 
-{% details Click here for the answer, once you've thought about it! %}
+{% details 想一想后点此查看答案 %}
 
-**Answer**: First let's check to see if this will even fit. We know that we'll be comms-bound if our per-chip batch size is less than $2550^2 / 2F = 113$. As we saw above, we're slightly above this. So that's great! Now to pick the optimal amount of FSDP, we can use the formula
+**答案：**总内存仍约 21.6TB，摊到每颗芯片是 2.4GB 左右，几乎可以忽略。即便 checkpoint 更激进，比如每层 12 个 checkpoint，也不过每颗 8GB。以这种规模训练时，我们离“显存受限”还非常远。
+
+{% enddetails %}
+
+<p markdown=1 class="takeaway">**要点：**从“能不能跑”的角度，哪怕很大的模型也可以在很小的集群上训练；只是往往会非常慢。只要能算出一次训练的总 FLOPs，再假设一个保守的 MFU、并给定拓扑规模，我们就能把训练时长估个八九不离十。</p>
+
+### 训练时如何分片 LLaMA 3-70B
+
+延续上面的设定：我们要在 8960 芯 TPU v5p pod 上，用 4M token 的 batch size（每个 batch 是 1024 条长度 4096 的序列）训练 LLaMA 3-70B。下面我们来讨论：对这个模型来说，最好的分片策略是什么。
+
+**问题：**在上述假设下，我们能只用 FSDP（Fully Sharded Data Parallel，全分片数据并行）训练吗？先假设我们完全不做序列/上下文并行。_这应该是你想到的第一个方案：简单，而且如果能成立，就不会引入额外通信。_
+
+{% details 想一想后点此查看答案 %}
+
+**答案：**这个答案会有点“抠字眼”。如上所述，LLaMA 3-70B 预训练序列长度是 4K，因此 4M token 的 batch 对应的*序列 batch size* 是 1024。也就是说，如果你坚持“纯数据并行/FSDP”，最多只能扩到 1024 颗芯片——_因为你只有 1024 条序列可用来做数据并行_。所以按“完全数据并行、且不引入额外通信”的朴素意义，答案是：不行。下一题会回答一个没那么抠的版本。
+
+{% enddetails %}
+
+**问题：**我们放宽“不能切序列”的要求。如果允许在 batch *和* 序列轴上一起做 FSDP（也就是序列/上下文并行也算进来），那能不能只靠 FSDP 在 8960 芯片上训练 LLaMA 3-70B？
+
+{% details 想一想后点此查看答案 %}
+
+**答案：**一旦允许做序列/上下文并行，我们确实能扩得更大。先算每设备 batch size：做 8960-way 的 FSDP 后，每颗 TPU 的 batch 大约是 `4 * 1024 * 1024 / 8960 = 468 tokens`。我们在上一节推过：当 $$\text{per device batch size} < 2550 / M_X$$ 时，FSDP 会变成 ICI 受限。由于这里是完整 3D pod，我们最多可以拿出 3 个轴，因此下界大约是 850；而我们远低于它。**所以答案仍然是不行：即便用满 3 个轴，也会稳稳地通信受限。**
+
+{% enddetails %}
+
+**问题：**那我们考虑“张量并行 + FSDP”的组合。是否存在某种搭配能让我们仍然保持算力受限？如果存在，FSDP 和张量并行分别做多少合适？
+
+{% details 想一想后点此查看答案 %}
+
+**答案：**先看“能不能跑得下”：我们知道，当每芯片 batch size 小于 $2550^2 / 2F = 113$ 时，会变成通信受限。上面算过我们略高于这个值——很好，至少还有机会！接下来选最优 FSDP 规模，可以用公式：
 
 $$X_{opt} = \sqrt{\frac{2BN}{F}} = \sqrt{\frac{2 \cdot 4.19e6 \cdot 8960}{28672}} = 1618$$
 
-Rounding to a reasonable multiple of 2, that gives us roughly 2048-way FSDP and 4-way tensor parallelism. That should work well!
+把它四舍五入到一个更合理的 2 的倍数，大约是 2048-way FSDP + 4-way 张量并行。这个组合应该表现不错！
 
 {% enddetails %}
 
-<p markdown=1 class="takeaway">**Takeaways**: We can train LLaMA-3 with a 4M token batch size on a full TPU v5p pod with a mixture of data parallelism (1024-way), sequence parallelism (2-way), and tensor parallelism (4-way) without being communication-bound. We will be comms-bound if we try to do pure FSDP or FSDP + sequence parallelism. The equations we've cooked up in the previous section are very practical.</p>
+<p markdown=1 class="takeaway">**要点：**用 4M token 的 batch，在完整 TPU v5p pod 上训练 LLaMA-3 时，我们可以把并行方式混起来：数据并行（1024-way）、序列并行（2-way）、张量并行（4-way），并且不至于通信受限；但如果尝试纯 FSDP 或 “FSDP + 序列并行”，就会通信受限。上一节推出来的那些公式确实非常实用。</p>
 
-## Worked Problems
+## 练习题
 
-**Question 1 [Scaling LLaMA 70B to more chips]:** say we want to train LLaMA 3-70B on 4 pods with the same batch size. What parallelism scheme would we use? Would we be compute or communication bound? Roughly how long would it take to train? *Make sure to use the correct roofline bound.*
+**问题 1（把 LLaMA 70B 扩到更多芯片）：**假设我们要用 4 个 pod、并保持同样的 batch size 来训练 LLaMA 3-70B。你会选什么并行方案？会算力受限还是通信受限？大概需要训练多久？*注意选对屋顶线的界。*
 
-**Question 2 [LLaMA 405B]:**
+**问题 2（LLaMA 405B）：**
 
-(a) Using the LLaMA 3-405B [config](https://huggingface.co/meta-llama/Llama-3.1-405B/blob/main/config.json), write a table with all the key hyperparameters as above. How many total parameters does this model have? How many FLOPs per training step? How many FLOPs do we perform if we train for 15T tokens?
+(a) 使用 LLaMA 3-405B 的 [config](https://huggingface.co/meta-llama/Llama-3.1-405B/blob/main/config.json)，像上面一样列出关键超参表。这个模型总参数量是多少？每个训练 step 做多少 FLOPs？如果训练 15T token，总 FLOPs 是多少？
 
-(b) Assume we want to train on 8 TPU v5p pods. What parallelism scheme would we use? How long would training take? Would we be compute or comms bound?
+(b) 假设我们用 8 个 TPU v5p pod 训练。你会选什么并行方案？训练大概多久？会算力受限还是通信受限？
 
-<h3 markdown=1 class="next-section">That's all for Section 6. For Section 7, about Transformer inference, click [here](../inference).</h3>
+<h3 markdown=1 class="next-section">第 6 节到这里结束。第 7 节（Transformer 推理）请点 [这里](../inference)。</h3>

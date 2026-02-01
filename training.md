@@ -1,8 +1,8 @@
 ---
 layout: distill
-title: "How to Parallelize a Transformer for Training"
+title: "训练时如何并行化 Transformer"
 # permalink: /main/
-description: "Here we discuss four main parallelism schemes used during LLM training: data parallelism, fully-sharded data parallelism (FSDP), tensor parallelism, and pipeline parallelism. For each, we calculate at what point we become bottlenecked by communication."
+description: "这一节讨论 LLM 训练里最常见的四种并行方案：数据并行、全分片数据并行（FSDP/ZeRO）、张量并行，以及流水线并行。我们会分别推导它们的通信开销，并算出什么时候会被通信卡住。"
 date: 2025-02-04
 future: true
 htmlwidgets: true
@@ -11,10 +11,10 @@ hidden: false
 section_number: 5
 
 previous_section_url: "../transformers"
-previous_section_name: "Part 4: Transformers"
+previous_section_name: "第 4 部分：Transformer 数学"
 
 next_section_url: ../applied-training
-next_section_name: "Part 6: Training LLaMA"
+next_section_name: "第 6 部分：训练 LLaMA 3"
 
 bibliography: main.bib
 
@@ -51,19 +51,19 @@ authors:
 #     for hyperlinks within the post to work correctly.
 #   - please use this format rather than manually creating a markdown table of contents.
 toc:
-  - name: "What Do We Mean By Scaling?"
+  - name: "我们说的「扩展」是什么意思？"
   - subsections:
-    - name: "Data Parallelism"
-    - name: "Fully-Sharded Data Parallelism (FSDP)"
-    - name: "Tensor Parallelism"
-    - name: "Combining FSDP and Tensor Parallelism"
-    - name: "Pipelining"
-    - name: "Scaling Across Pods"
-  - name: "Takeaways from LLM Training on TPUs"
-  - name: "Some Problems to Work"
-  - name: "Appendix"
+    - name: "数据并行"
+    - name: "全分片数据并行（FSDP）"
+    - name: "张量并行"
+    - name: "FSDP 与张量并行的组合"
+    - name: "流水线并行"
+    - name: "跨 Pod 扩展"
+  - name: "在 TPU 上训练 LLM 的要点"
+  - name: "练习题"
+  - name: "附录"
   - subsections:
-    - name: "Appendix A: Deriving the backward pass comms"
+    - name: "附录 A：推导反向传播的通信量"
 
 # Below is an example of injecting additional post-specific styles.
 # This is used in the 'Layouts' section of this post.
@@ -85,207 +85,207 @@ _styles: >
   }
 ---
 
-## What Do We Mean By Scaling?
+## 我们说的「扩展」是什么意思？
 
-The goal of “model scaling” is to be able to increase the number of chips used for training or inference while achieving a proportional, linear increase in throughput (we call this *strong scaling*). While performance on a single chip depends on the trade-off between memory bandwidth and FLOPs, performance at the cluster level depends on hiding inter-chip communication by overlapping it with useful FLOPs. This is non-trivial, because increasing the number of chips increases the communication load while reducing the amount of per-device computation we can use to hide it. As we saw in [Section 3](../sharding), sharded matrix multiplications often require expensive AllGathers or ReduceScatters that can block the TPUs from doing useful work. The goal of this section is to find out when these become *too expensive.*
+“模型扩展（model scaling）”的目标，是让我们在训练或推理时能用更多芯片，并且吞吐能近似按比例线性提升（这叫 *strong scaling / 强扩展*）。单卡上的性能取决于内存带宽与 FLOPs 的权衡；而集群层面的性能，关键在于能否把“跨芯片通信”用足够的 FLOPs 掩盖掉（通信与计算重叠）。这并不容易：芯片越多，通信负担越重，同时每个设备上可用于“遮住通信”的计算量反而变少。正如我们在[第 3 部分](../sharding)看到的：分片矩阵乘法经常需要昂贵的 AllGather 或 ReduceScatter，它们会让 TPU 被迫等通信、做不了有效工作。本节要回答的问题就是：这些通信什么时候会*贵到不可接受*？
 
-In this section, we'll discuss four common parallelism schemes: (pure) **data parallelism, fully-sharded data parallelism** (FSDP / ZeRO sharding), **tensor parallelism** (also known as model parallelism), and (briefly) **pipeline parallelism**. For each, we'll show what communication cost we incur and at what point that cost starts to bottleneck our compute cost.<d-footnote>We'll focus on communication bounds — since while memory capacity constraints are important, they typically do not bound us when using rematerialization (activation checkpointing) and a very large number of chips during pre-training. We also do not discuss expert parallelism here for MoEs — which expands the design space substantially, only the base case of a dense Transformer.</d-footnote> For this section, you can focus solely on inter-chip communication costs, since as long as we have a large enough single-chip batch size, the transfer of data from HBM to MXU is already overlapped with computation.
+这一节我们讨论四种常见并行：纯 **数据并行**、**全分片数据并行**（FSDP / ZeRO 分片）、**张量并行**（也叫模型并行），以及（简单提一下）**流水线并行**。对每种方案，我们都会推导它带来的通信成本，并给出什么时候通信会开始卡住算力。<d-footnote>我们主要关注“通信上界”：内存容量当然也重要，但在预训练阶段，我们通常会用 rematerialization（activation checkpointing）并且用很多芯片，因此容量约束往往不是最直接的瓶颈。另外，本节不讨论 MoE 的专家并行（expert parallelism），它会显著扩展设计空间；我们只讨论稠密 Transformer 这个基础情形。</d-footnote>本节你可以把注意力放在跨芯片通信上：只要单芯片 batch 足够大，HBM→MXU 的搬运通常已经和计算重叠了。
 
-We'll use the following notation to simplify calculations throughout this section.
+为了让推导更简洁，我们统一用下面的符号：
 
-| Notation | Meaning (model parameters)                                             |
-| :------- | :--------------------------------------------------------------------- |
-| D        | **d**<sub>model</sub> (the hidden dimension/residual stream dim)      |
-| F        | **d**<sub>ff</sub> (the feed-forward dimension)                        |
-| B        | Batch dimension (number of tokens in the batch; total, not per-device) |
-| T        | Sequence length                                                        |
-| L        | Number of layers in the model                                          |
+| 记号 | 含义（模型参数）                                               |
+| :--- | :------------------------------------------------------------- |
+| D    | **d**<sub>model</sub>（隐藏维度/残差流维度）                    |
+| F    | **d**<sub>ff</sub>（前馈网络维度）                              |
+| B    | Batch 维（batch 中 token 总数；全局，不是 per-device）          |
+| T    | 序列长度                                                       |
+| L    | 模型层数                                                       |
 
-| Notation | Meaning (hardware characteristic)                                                                 |
-| :------- | :------------------------------------------------------------------------------------------------ |
-| C        | FLOPS/s per chip                                                                                  |
-| W        | Network bandwidth (bidirectional, often subscripted as  e.g. $W_{\text{ici}}$ or $W_{\text{dcn}}$) |
-| X        | Number of chips along mesh axis X                                                                 |
-| Y        | Number of chips along an alternate mesh axis, labeled Y                                           |
-| Z        | Number of chips along a third mesh axis, labeled Z                                                |
+| 记号 | 含义（硬件特性）                                                                                     |
+| :--- | :--------------------------------------------------------------------------------------------------- |
+| C    | 单芯片 FLOPs/s                                                                                       |
+| W    | 网络带宽（双向，常带下标，例如 $W_{\text{ici}}$ 或 $W_{\text{dcn}}$）                                |
+| X    | mesh 轴 X 上的芯片数                                                                                 |
+| Y    | 另一条 mesh 轴（记为 Y）上的芯片数                                                                   |
+| Z    | 第三条 mesh 轴（记为 Z）上的芯片数                                                                   |
 
-For simplicity's sake, **we'll approximate a Transformer as a stack of MLP blocks** — attention is a comparatively small fraction of the FLOPs for larger models as we saw in [Section 4](../transformers). We will also ignore the gating matmul, leaving us with the following simple structure for each layer:
+为简单起见，**我们把 Transformer 近似成一串 MLP block**——对大模型来说，attention 的 FLOPs 占比相对较小（第 4 部分已经推过）。我们也先忽略 gating matmul，把每一层简化为下面这种结构：
 
-{% include figure.liquid path="assets/img/transformer-layer.png" class="img-fluid" caption="<b>Figure:</b> a simplified Transformer layer. We treat each FFW block as a stack of two matrices <b>W<sub>in</sub></b>: <code>bf16[D, F]</code> (up-projection) and <b>W<sub>out</sub></b>: <code>bf16[F, D]</code> (down-projection) with an input <b>In</b>: <code>bf16[B, D]</code>." %}
+{% include figure.liquid path="assets/img/transformer-layer.png" class="img-fluid" caption="<b>图：</b> 一个简化的 Transformer layer。我们把每个 FFW block 看作两张矩阵：<b>W<sub>in</sub></b>：<code>bf16[D, F]</code>（上投影）以及 <b>W<sub>out</sub></b>：<code>bf16[F, D]</code>（下投影）；输入为 <b>In</b>：<code>bf16[B, D]</code>。" %}
 
-{% details Here's the full algorithm for our little Transformer with no parallelism. %}
+{% details 这里给出一个“不加任何并行”的简化 Transformer 算法，供后面对比。 %}
 
 <div markdown=1 class="algorithm">
 
-**Forward pass:** need to compute Loss[B]
+**前向（Forward pass）：** 需要计算 Loss[B]
 
 1.  Tmp[B, F] = In[B, D] *<sub>D</sub> W<sub>in</sub>[D, F]
 2.  Out[B, D] = Tmp[B, F] *<sub>F</sub> W<sub>out</sub>[F, D]
 3.  Loss[B] = ...
 
-**Backward pass:** need to compute dW<sub>out</sub>[F, D], dW<sub>in</sub>[D, F]
+**反向（Backward pass）：** 需要计算 dW<sub>out</sub>[F, D]、dW<sub>in</sub>[D, F]
 
 1.  dOut[B, D] = ...
 2.  dW<sub>out</sub>[F, D] = Tmp[B, F] *<sub>B</sub> dOut[B, D]
 3.  dTmp[B, F] = dOut[B, D] *<sub>D</sub> W<sub>out</sub>[F, D]
 4.  dW<sub>in</sub>[D, F] = In[B, D] *<sub>B</sub> dTmp[B, F]
-5.  dIn[B, D] = dTmp[B, F] \*<sub>F</sub> W<sub>in</sub>[D, F] (*needed for previous layers*)
+5.  dIn[B, D] = dTmp[B, F] \*<sub>F</sub> W<sub>in</sub>[D, F] (*供前面层使用*)
 
 </div>
 
-We provide this for comparison to the algorithms with communication added.
+我们给出这个版本，作为后面“加了通信”的算法对照。
 
 {% enddetails %}
 
-Here are the 4 parallelism schemes we will discuss. Each scheme can be thought of as uniquely defined by a sharding for **In**, **W<sub>in</sub>, W<sub>out</sub>, and Out** in the above diagram.
+下面是我们要讨论的 4 种并行方案。你可以把每种方案理解为：上图里 **In / W<sub>in</sub> / W<sub>out</sub> / Out** 各自采用了某种分片方式。
 
-**1. Data parallelism:** *activations sharded along batch, parameters and optimizer state are replicated on each device. Communication only occurs during the backwards pass.*
+**1）数据并行（Data parallelism）：** *激活沿 batch 分片；参数与优化器状态在每个设备上复制。通信只发生在反向（梯度同步）。*
 
 $$\text{In}[B_X, D] \cdot_D W_\text{in}[D, F] \cdot_F W_\text{out}[F, D] \rightarrow \text{Out}[B_X, D]$$
 
-**2. Fully-sharded data parallelism (FSDP or ZeRO-3):** *activations sharded along batch (like pure data parallelism), parameters sharded along same mesh axis and AllGathered just-in-time before use in forward pass. Optimizer state also sharded along batch. Reduces duplicated memory.*
+**2）全分片数据并行（FSDP / ZeRO-3）：** *激活沿 batch 分片（与纯数据并行相同）；参数沿同一 mesh 轴分片，并在前向“用到前再 AllGather”。优化器状态也沿 batch 分片，从而减少重复内存。*
 
 $$\text{In}[B_X, D] \cdot_D W_\text{in}[D_X, F] \cdot_F W_\text{out}[F, D_X] \rightarrow \text{Out}[B_X, D]$$
 
-**3. Tensor parallelism (also called Megatron sharding or model parallelism):** *activations sharded along D ($d_\text{model}$), parameters sharded along F ($d_{ff}$). AllGather and ReduceScatter activations before and after each block. Compatible with FSDP.*
+**3）张量并行（Tensor parallelism，也叫 Megatron 分片/模型并行）：** *激活沿 D（$d_\text{model}$）分片，参数沿 F（$d_{ff}$）分片。每个 block 前后分别 AllGather 与 ReduceScatter 激活；可与 FSDP 组合。*
 
 $$\text{In}[B, D_Y] \cdot_D W_\text{in}[D, F_Y] \cdot_F W_\text{out}[F_Y, D] \rightarrow \text{Out}[B, D_Y]$$
 
-**4. Pipeline parallelism:** *weights sharded along the layer dimension, activations microbatched and rolled along the layer dimension. Communication between pipeline stages is minimal (just moving activations over a single hop). To abuse notation:*
+**4）流水线并行（Pipeline parallelism）：** *权重沿 layer 维分片；激活做 microbatch，在 layer 方向“滚动”推进。阶段间通信很少（基本只是在一跳里搬激活）。为了表达方便，我们滥用一下记号：*
 
 $$\text{In}[L_Z, B, D][i] \cdot_D W_\text{in}[L_Z, D, F][i] \cdot_F W_\text{out}[L_Z, F, D][i] \rightarrow \text{Out}[L_Z, B, D][i]$$
 
-### Data Parallelism
+### 数据并行
 
-**Syntax:** $$\text{In}[B_X, D] \cdot_D W_\text{in}[D, F] \cdot_F W_\text{out}[F, D] \rightarrow \text{Out}[B_X, D]$$
+**记号：** $$\text{In}[B_X, D] \cdot_D W_\text{in}[D, F] \cdot_F W_\text{out}[F, D] \rightarrow \text{Out}[B_X, D]$$
 
-When your model fits on a single chip with even a tiny batch size (>240 tokens, so as to be compute-bound), **you should always use simple data parallelism.** Pure data parallelism splits our activations across any number of TPUs so long as the number of TPUs is smaller than our batch size. The forward pass involves no communication, but at the end of every step, **each TPU performs an AllReduce on its local gradients to synchronize them before updating the parameters.**
+当模型能放进单卡，并且哪怕一个很小的 batch（>240 token，保证算力受限）也能跑起来时，**你几乎总应该优先用最简单的数据并行**。纯数据并行把激活沿 batch 维拆到任意多 TPU 上，只要 TPU 数不超过 batch size。前向完全不需要通信；但每一步训练结束时，**每个 TPU 都要对本地梯度做一次 AllReduce，同步后才能更新参数**。
 
-{% include figure.liquid path="assets/img/data-parallelism.png" class="img-fluid" caption="<b>Figure:</b> a diagram of pure data parallelism (forward pass). Our activations (left) are fully sharded along the batch dimension and our weights are fully replicated, so each TPU has an identical copy of the weights. This means the total memory of our weights is increased by a factor of N, but no communication is required on the forward-pass." %}
+{% include figure.liquid path="assets/img/data-parallelism.png" class="img-fluid" caption="<b>图：</b> 纯数据并行（前向）的示意图：激活（左）沿 batch 维完全分片，权重完全复制，因此每颗 TPU 都有一份相同权重拷贝。这样权重总内存增加了 N 倍，但前向不需要通信。" %}
 
-{% details Here's the full algorithm for the forward and backwards pass. We abuse notation to write dL/dOut as dOut, purely for compactness. %}
+{% details 这里给出前向与反向的完整算法。为简洁起见，我们把 dL/dOut 记作 dOut。 %}
 
 <div markdown=1 class="algorithm">
 
-**Pure Data Parallelism Algorithm:**
+**纯数据并行算法：**
 
-**Forward pass:** need to compute Loss[B<sub>X</sub>]
+**前向（Forward pass）：** 需要计算 Loss[B<sub>X</sub>]
 
 1.  Tmp[B<sub>X</sub>, F] = In[B<sub>X</sub>, D] \*<sub>D</sub> W<sub>in</sub>[D, F]
 2.  Out[B<sub>X</sub>, D] = Tmp[B<sub>X</sub>, F] \*<sub>F</sub> W<sub>out</sub>[F, D]
 3.  Loss[B<sub>X</sub>] = ...
 
-**Backward pass:** need to compute dW<sub>out</sub>[F, D], dW<sub>in</sub>[D, F]
+**反向（Backward pass）：** 需要计算 dW<sub>out</sub>[F, D]、dW<sub>in</sub>[D, F]
 
 1.  dOut[B<sub>X</sub>, D] = ...
 2.  dW<sub>out</sub>[F, D] {U<sub>X</sub>} = Tmp[B<sub>X</sub>, F] \*<sub>B</sub> dOut[B<sub>X</sub>, D]
-3.  dW<sub>out</sub>[F, D] = **AllReduce**(dW<sub>out</sub>[F, D] {U<sub>X</sub>}) (*not on critical path, can be done async*)
+3.  dW<sub>out</sub>[F, D] = **AllReduce**(dW<sub>out</sub>[F, D] {U<sub>X</sub>}) (*不在关键路径，可异步做*)
 4.  dTmp[B<sub>X</sub>, F] = dOut[B<sub>X</sub>, D] \*<sub>D</sub> W<sub>out</sub>[F, D]
 5.  dW<sub>in</sub>[D, F] {U<sub>X</sub>} = In[B<sub>X</sub>, D] \*<sub>B</sub> dTmp[B<sub>X</sub>, F]
-6.  dW<sub>in</sub>[D, F] = **AllReduce**(dW<sub>in</sub>[D, F] {U<sub>X</sub>}) (*not on critical path, can be done async*)
-7.  dIn[B<sub>X</sub>, D] = dTmp[B<sub>X</sub>, F] \*<sub>F</sub> W<sub>in</sub>[D, F] (*needed for previous layers*)
+6.  dW<sub>in</sub>[D, F] = **AllReduce**(dW<sub>in</sub>[D, F] {U<sub>X</sub>}) (*不在关键路径，可异步做*)
+7.  dIn[B<sub>X</sub>, D] = dTmp[B<sub>X</sub>, F] \*<sub>F</sub> W<sub>in</sub>[D, F] (*供前面层使用*)
 
 </div>
 
-We ignore the details of the loss function and abbreviate $\text{Tmp} = W_\text{in} \cdot \text{In}$. Note that, although our final loss is the average **AllReduce**(Loss[B<sub>X</sub>]), we only need to compute the AllReduce on the backward pass when averaging weight gradients.
+我们忽略 loss 的细节，并把 $\text{Tmp}=W_\text{in}\cdot \text{In}$ 作为简写。注意：虽然最终 loss 是 **AllReduce**(Loss[B<sub>X</sub>]) 的平均，但真正必须做 AllReduce 的是权重梯度的平均，出现在反向里。
 
 {% enddetails %}
 
-Note that the forward pass has no communication — **it's all in the backward pass**! The backward pass also has the great property that the AllReduces aren't in the "critical path", meaning that each AllReduce can be performed whenever it's convenient and doesn't block you from performing subsequent operations. The overall communication cost _can still bottleneck us_ if it exceeds our total compute cost, but it is much more forgiving from an implementation standpoint. We'll see that model/tensor parallelism doesn't have this property.
+注意前向完全没有通信——**通信都在反向**！而且反向还有个很好的性质：AllReduce 不在“关键路径”上，也就是说你可以在方便的时候做，不会阻塞后续算子。即便整体通信量仍可能超过计算量而成为瓶颈，但从实现角度它更宽容。后面你会看到：模型并行/张量并行就没这么好伺候。
 
-**Why do this?** Pure data parallelism reduces activation memory pressure by splitting our activations over the batch dimension, allowing us to almost arbitrarily increase batch size as long as we have more chips to split the batch dimension over. Especially during training when our activations often dominate our memory usage, this is very helpful.
+**为什么要这么做？** 纯数据并行把激活沿 batch 分片，能显著降低激活内存压力，使得你只要有更多芯片就能几乎任意增大 batch size。训练时激活往往是内存大头，这非常有用。
 
-**Why not do this?** Pure data parallelism does nothing to reduce memory pressure from model parameters or optimizer states, which means pure data parallelism is rarely useful for interesting models at scale where our parameters + optimizer state don't fit in a single TPU. To give a sense of scale, if we train with parameters in bf16 and optimizer state in fp32 with Adam<d-footnote>Adam stores parameters, first order and second order accumulators. Since the params are in bfloat16 and optimizer state is in float32, this gives us `2 + 8 = 10` bytes per parameters.</d-footnote>, the largest model we can fit has $$\text{TPU memory} / 10$$ parameters, so e.g. on a TPUv5p chip with 96GB of HBM and pure data parallelism this is about 9B parameters.
+**为什么不总这么做？** 纯数据并行并不能减少模型参数与优化器状态的内存压力，因此对大规模“有意思的模型”通常不够用：参数 + 优化器状态往往根本塞不进单卡。给个量级直觉：如果参数用 bf16，优化器状态用 fp32 的 Adam<d-footnote>Adam 需要存参数本身、一阶动量、二阶动量。参数是 bfloat16（2 字节），优化器状态是 float32（两份，各 4 字节），因此总计每个参数 `2 + 8 = 10` 字节。</d-footnote>，那么单卡最多能容纳的参数量大致是 $$\text{TPU memory}/10$$。例如 TPU v5p 单芯片 96GB HBM，如果只用纯数据并行，大约只能装下 9B 参数。
 
-<p markdown=1 class="takeaway">**Takeaway**: the largest model we can train with Adam and pure data parallelism has $$\text{num_params} = \text{HBM per device} / 10$$. For TPU v5p this is roughly 9B parameters.<d-footnote>Note that this doesn't include gradient checkpoints, so this wouldn't actually be useful. This is an absolute lower bound with a batch of 1 token.</d-footnote></p>
+<p markdown=1 class="takeaway">**要点：**在 Adam + 纯数据并行下，可训练的最大模型规模约为 $$\text{num_params} = \text{HBM per device} / 10$$。对 TPU v5p 约为 9B 参数。<d-footnote>这里还没算 activation checkpoint，因此实际并不“够用”。这只是 batch=1 token 时的绝对下界。</d-footnote></p>
 
-*To make this useful for real models during training, we'll need to at least partly shard the model parameters or optimizer.*
+*想训练真实大模型，至少需要把参数或优化器状态也部分分片。*
 
-**When do we become bottlenecked by communication?** As we can see above, we have two AllReduces per layer, each of size $$2DF$$ (for bf16 weights). When does data parallelism make us communication bound?
+**什么时候会被通信卡住？** 如上所示，每层有两次 AllReduce（分别对应 $W_\text{in}$ 与 $W_\text{out}$ 的梯度），每次大小都是 $$2DF$$（bf16 权重）。数据并行什么时候会变成通信受限？
 
-As in the table above, let $C$ = per-chip FLOPs, $W_{\text{ici}}$ = **bidirectional** network bandwidth, and $X$ = number of shards across which the batch is partitioned<d-footnote>We assume this partitioning is done over an ICI mesh, so the relevant network bandwidth is $W_\text{ici}$</d-footnote>.  Let's calculate the time required to perform the relevant matmuls, $$T_\text{math}$$, and the required communication time $$T_\text{comms}$$.  Since this parallelism scheme requires no communication in the forward pass, we only need to calculate these quantities for the backwards pass.
+按上表记号：令 $C$ 为单芯片 FLOPs，$W_{\text{ici}}$ 为 **双向** 网络带宽，$X$ 为 batch 被分成的份数（也就是 data parallel 的 shard 数）<d-footnote>这里默认是在 ICI mesh 上做 DP，因此相关带宽是 $W_\text{ici}$。</d-footnote>。我们计算 matmul 时间 $$T_\text{math}$$ 与通信时间 $$T_\text{comms}$$。由于前向无需通信，只需分析反向即可。
 
-*Communication time:*  From a previous section we know that the time required to perform an AllReduce in a 1D mesh depends only on the total bytes of the array being AllReduced and the ICI bandwidth $W_\text{ici}$; specifically the AllReduce time is $2 \cdot \text{total bytes} / W_\text{ici}$. Since we need to AllReduce for both $W_\text{in}$ and $W_\text{out}$, we have 2 AllReduces per layer.  Each AllReduce is for a weight matrix, i.e. an array of $DF$ parameters, or $2DF$ bytes. Putting this all together, the total time for the AllReduce in a single layer is
+*通信时间：* 在前面章节我们知道：1D mesh 上做 AllReduce 的时间只与被 AllReduce 的总字节数以及 ICI 带宽 $W_\text{ici}$ 有关；具体是 $2 \cdot \text{total bytes}/W_\text{ici}$。每层我们需要对 $W_\text{in}$ 与 $W_\text{out}$ 各做一次 AllReduce，因此是 2 次 AllReduce。每次 AllReduce 的对象都是权重矩阵：$DF$ 个参数，也就是 $2DF$ 字节。合起来，每层 AllReduce 的总时间为：
 
 $$\begin{align}
 T_\text{comms} &= \frac{2 \cdot 2 \cdot 2 \cdot D \cdot F}{W_\text{ici}}. \\
 \end{align}$$
 
-*Matmul time:* Each layer comprises two matmuls in the forward pass, or four matmuls in the backwards pass, each of which requires $2(B/X)DF$ FLOPs. Thus, for a single layer in the backward pass, we have
+*matmul 时间：* 每层前向有 2 次 matmul，反向有 4 次 matmul；每次需要 $2(B/X)DF$ FLOPs。因此单层反向的计算时间是：
 
 $$\begin{align}
 T_\text{math} &= \frac{2 \cdot 2 \cdot 2 \cdot B \cdot D \cdot F}{X \cdot C} \\
 \end{align}$$
 
-Since we overlap, the total time per layer is the max of these two quantities:
+由于我们假设能重叠，单层总时间近似是两者取最大：
 
 $$\begin{aligned}
 T &\approx \max(\frac{8 \cdot B \cdot D \cdot F}{X \cdot C}, \frac{8 \cdot D \cdot F}{W_\text{ici}}) \\
 T &\approx 8 \cdot D \cdot F \cdot \max(\frac{B}{X \cdot C}, \frac{1}{W_\text{ici}})
 \end{aligned}$$
 
-We become compute-bound when $$T_\text{math}/T_\text{comms} > 1$$, or when
+当 $$T_\text{math}/T_\text{comms} > 1$$ 时为算力受限，也就是
 
 $$\begin{align}
 \frac{B}{X} > \frac{C}{W_\text{ici}}.
 \end{align}$$
 
-The upshot is that, to remain compute-bound with data parallelism, we need the per-device batch size $$B / X$$ to exceed the ICI operational intensity, $C / W_\text{ici}$. This is ultimately a consequence of the fact that the computation time scales with the per-device batch size, while the communication time is independent of this quantity (since we are transferring model weights). Note the resemblance of the $B/X > C/W_\text{ici}$ condition to the single-device compute-bound rule $B > 240$; in that case as well, the rule came from the fact that computation time scaled with batch size while data-transfer size was (in the $B \ll F, D$ regime) independent of batch size.
+结论是：要让数据并行保持算力受限，需要每设备 batch size $$B/X$$ 大于 ICI 的“算术强度” $C/W_\text{ici}$。这来自一个根本事实：计算时间随 per-device batch 线性增长，而通信时间与 batch 无关（因为通信的是权重/梯度）。你也能看到它和单卡的算力受限规则 $B>240$ 很像：本质都是“计算随 batch 变大，搬运不随 batch 变大”。
 
-Let's put in some real numbers to get a sense of scale. For TPUv5p, `C=4.6e14` and `W=2 * 9e10` for 1D data parallelism over ICI, so **our batch size per chip must be at least 2,550 to avoid being communication-bound**. Since we can do data parallelism over multiple axes, if we dedicate all three axes of a TPUv5p pod to pure data parallelism, we 3x our bandwidth $W_\text{ici}$ and can scale down to only BS=850 per TPU or 7.6M tokens per batch per pod (of 8960 chips)! **This tells us that it's fairly hard to become bottlenecked by pure data parallelism!**
+代入真实数字：TPU v5p 上 `C=4.6e14`，1D ICI 数据并行时 `W=2 * 9e10`，所以 **每芯片 batch size 至少要 2,550 才不会通信受限**。如果把 TPU v5p pod 的三条轴都用于纯数据并行，就相当于把带宽放大 3 倍；这时每 TPU 只需要 BS=850，即整 pod（8960 芯片）每 batch 需要 7.6M token。**这说明：纯数据并行其实挺难被通信卡住！**
 
-<p markdown=1 class="takeaway">**Note [context parallelism]:** Throughout this section, $B$ always refers to the total batch size **in tokens**. Clearly, however, our batch is made up of many different sequences, so how does this work? As far as the MLP is concerned, **tokens are tokens**! It doesn't matter if they belong to the same sequence or two different sequences. So we are more or less free to do data parallelism over both the batch and sequence dimension: we call this context parallelism or sequence parallelism, but you can think of it as simply being another kind of data parallelism. Attention is trickier than the MLP since we do some cross-sequence computation, but this can be handled by gathering KVs or Qs during attention and carefully overlapping FLOPs and comms (typically using something called "ring attention"). Throughout this section, we will just ignore our sequence dimension entirely and assume some amount of batch or sequence parallelism.</p>
+<p markdown=1 class="takeaway">**补充（context/sequence 并行）：**本节里 $B$ 一律指 token 维度上的总 batch size。那 batch 明明由很多条序列组成，这样算合理吗？对 MLP 来说，**token 就是 token**：它来自同一条序列还是不同序列并不重要。所以你基本可以在 batch 维和 sequence 维上都做数据并行：这常被叫做 context parallelism / sequence parallelism，但你可以把它当成“另一种数据并行”。attention 比 MLP 麻烦一些，因为它有跨序列的计算；不过可以通过在 attention 时 gather KVs 或 Q，并仔细重叠 FLOPs 与通信来处理（典型做法叫 “ring attention”）。本节我们会忽略 sequence 维，默认你能做某种 batch 或 sequence 并行。</p>
 
-**Note on multiple mesh axes:** We should quickly note how multiple axes affects the available bandwidth. When we use multiple mesh axes for a given parallelism strategy, we get more bandwidth.
+**关于多条 mesh 轴：** 我们简单说明“用多条轴”会如何影响带宽。当某个并行策略跨了多个 mesh 轴，就能获得更大的总带宽。
 
-* **Definition:** $M_X$ ($M_Y$, $M_Z$, etc.) is the number of hardware mesh axes that a given parallelism strategy spans. 
-* **Effect (bandwidth-bound):** Using $M$ axes provides ($\approx M$ times) aggregate link bandwidth, so collective time scales $\propto 1/M_X$.
+* **定义：** $M_X$（$M_Y$、$M_Z$ 等）表示某个并行策略跨了多少条硬件 mesh 轴。
+* **影响（带宽受限时）：** 用 $M$ 条轴会带来约 $M$ 倍的总链路带宽，因此 collective 时间大致按 $\propto 1/M_X$ 缩小。
 
-### Fully-Sharded Data Parallelism (FSDP)
+### 全分片数据并行（FSDP）
 
-**Syntax:** $$\text{In}[B_X, D] \cdot_D W_\text{in}[D_X, F] \cdot_F W_\text{out}[F, D_X] \rightarrow \text{Out}[B_X, D]$$
+**记号：** $$\text{In}[B_X, D] \cdot_D W_\text{in}[D_X, F] \cdot_F W_\text{out}[F, D_X] \rightarrow \text{Out}[B_X, D]$$
 
-Fully-sharded data parallelism (often called FSDP or ZeRO-sharding<d-cite key="zero"></d-cite>) splits the model optimizer states and weights across the data parallel shards and efficiently gathers and scatters them as needed. **Compared to pure data parallelism, FSDP drastically reduces per-device memory usage and saves on backward pass FLOPs, with very minimal overhead.**
+全分片数据并行（常叫 FSDP 或 ZeRO-sharding<d-cite key="zero"></d-cite>）把模型的优化器状态与权重分到 data-parallel 的 shards 上，并在需要时高效地 gather/scatter。**相比纯数据并行，FSDP 能大幅减少每设备内存占用，并减少反向 FLOPs，额外开销很小。**
 
-{% include figure.liquid path="assets/img/fsdp.png" class="img-fluid" caption="<b>Figure:</b> FSDP shards the contracting dimension of Win and the output dimension of Wout along the data dimension. This reduces memory but (from Section 3) requires us to gather the weights for W before we perform the matmul. Note that the activations (left) <i>are not sharded along the contracting dimension</i>, which is what forces us to gather. <b>Note that our weight optimizer state is likewise sharded along the contracting dimension.</b>" %}
+{% include figure.liquid path="assets/img/fsdp.png" class="img-fluid" caption="<b>图：</b> FSDP 把 W<sub>in</sub> 的缩并维度与 W<sub>out</sub> 的输出维度沿 data 维分片。这能省内存，但（由第 3 部分可知）在做 matmul 前必须先把 W 的权重 gather 起来。注意激活（左）<i>并没有在缩并维度上分片</i>，这正是必须 gather 的原因。<b>权重对应的优化器状态也会沿缩并维度分片。</b>" %}
 
-You'll remember (from [Section 3](../sharding)) that an AllReduce can be decomposed into an AllGather and a ReduceScatter. This means that, instead of doing the full gradient AllReduce for standard data parallelism, we can shard the weights and optimizer states across chips, AllGather them at each layer during the forward pass and ReduceScatter across the weights during the backward pass at no extra cost.
+你应该还记得（见[第 3 部分](../sharding)）：AllReduce 可以分解为 AllGather + ReduceScatter。于是相比标准数据并行里“把梯度全量 AllReduce”，我们可以把权重与优化器状态分片到各芯片；前向每层按需 AllGather 权重；反向对权重做 ReduceScatter。总体通信量与 AllReduce 等价，不会更贵。
 
-{% details Here's the full algorithm for FSDP. %}
+{% details 这里给出 FSDP 的完整算法。 %}
 
 <div markdown=1 class="algorithm">
 
-**Fully-Sharded Data Parallelism (FSDP):**
+**全分片数据并行（FSDP）：**
 
-**Forward pass:** need to compute Loss[B<sub>X</sub>]
+**前向（Forward pass）：** 需要计算 Loss[B<sub>X</sub>]
 
-1.  W<sub>in</sub>[D, F] = **AllGather**(W<sub>in</sub>[D<sub>X</sub>, F]) (*not on critical path, can do it during previous layer*)
-2.  Tmp[B<sub>X</sub>, F] = In[B<sub>X</sub>, D] \*<sub>D</sub> W<sub>in</sub>[D, F] (*can throw away W<sub>in</sub>[D, F] now*)
-3.  W<sub>out</sub>[F, D] = **AllGather**(W<sub>out</sub>[F, D<sub>X</sub>]) (*not on critical path, can do it during previous layer*)
+1.  W<sub>in</sub>[D, F] = **AllGather**(W<sub>in</sub>[D<sub>X</sub>, F]) (*不在关键路径，可以在上一层计算期间做*)
+2.  Tmp[B<sub>X</sub>, F] = In[B<sub>X</sub>, D] \*<sub>D</sub> W<sub>in</sub>[D, F] (*此后可丢弃 W<sub>in</sub>[D, F]*)
+3.  W<sub>out</sub>[F, D] = **AllGather**(W<sub>out</sub>[F, D<sub>X</sub>]) (*不在关键路径，可以在上一层计算期间做*)
 4.  Out[B<sub>X</sub>, D] = Tmp[B<sub>X</sub>, F] \*<sub>F</sub> W<sub>out</sub>[F, D]
 5.  Loss[B<sub>X</sub>] = ...
 
-**Backward pass:** need to compute dW<sub>out</sub>[F, D<sub>X</sub>], dW<sub>in</sub>[D<sub>X</sub>, F]
+**反向（Backward pass）：** 需要计算 dW<sub>out</sub>[F, D<sub>X</sub>]、dW<sub>in</sub>[D<sub>X</sub>, F]
 
 1.  dOut[B<sub>X</sub>, D] = ...
 2.  dW<sub>out</sub>[F, D] {U<sub>X</sub>} = Tmp[B<sub>X</sub>, F] \*<sub>B</sub> dOut[B<sub>X</sub>, D]
-3.  dW<sub>out</sub>[F, D<sub>X</sub>] = **ReduceScatter**(dW<sub>out</sub>[F, D] {U<sub>X</sub>}) (*not on critical path, can be done async*)
-4.  W<sub>out</sub>[F, D] = **AllGather**(W<sub>out</sub>[F, D<sub>X</sub>]) (*can be done ahead of time*)
-5.  dTmp[B<sub>X</sub>, F] = dOut[B<sub>X</sub>, D] \*<sub>D</sub> W<sub>out</sub>[F, D] *(can throw away W<sub>out</sub>[F, D] here)*
+3.  dW<sub>out</sub>[F, D<sub>X</sub>] = **ReduceScatter**(dW<sub>out</sub>[F, D] {U<sub>X</sub>}) (*不在关键路径，可异步做*)
+4.  W<sub>out</sub>[F, D] = **AllGather**(W<sub>out</sub>[F, D<sub>X</sub>]) (*可以提前做*)
+5.  dTmp[B<sub>X</sub>, F] = dOut[B<sub>X</sub>, D] \*<sub>D</sub> W<sub>out</sub>[F, D] *(此处可丢弃 W<sub>out</sub>[F, D])*
 6.  dW<sub>in</sub>[D,F] {U<sub>X</sub>} = dTmp[B<sub>X</sub>, F] \*<sub>B</sub> In[B<sub>X</sub>, D]
-7.  dW<sub>in</sub>[D<sub>X</sub>, F] = **ReduceScatter**(dW<sub>in</sub>[D, F] {U<sub>X</sub>}) *(not on critical path, can be done async)*
-8.  W<sub>in</sub>[D, F] = **AllGather**(W<sub>in</sub>[D<sub>X</sub>, F]) (*can be done ahead of time*)
-9.  dIn[B<sub>X</sub>, D] = dTmp[B<sub>X</sub>, F] \*<sub>F</sub> W<sub>in</sub>[D, F] (*needed for previous layers) (can throw away W<sub>in</sub>[D, F] here*)
+7.  dW<sub>in</sub>[D<sub>X</sub>, F] = **ReduceScatter**(dW<sub>in</sub>[D, F] {U<sub>X</sub>}) *(不在关键路径，可异步做)*
+8.  W<sub>in</sub>[D, F] = **AllGather**(W<sub>in</sub>[D<sub>X</sub>, F]) (*可以提前做*)
+9.  dIn[B<sub>X</sub>, D] = dTmp[B<sub>X</sub>, F] \*<sub>F</sub> W<sub>in</sub>[D, F] (*供前面层使用；此处可丢弃 W<sub>in</sub>[D, F]*) 
 
 </div>
 
 {% enddetails %}
 
-This is also called "ZeRO Sharding", from "Zero Redundancy Optimizer" since we don't perform any unnecessary compute or store any unnecessary state. ZeRO-{1,2,3} are used to refer to sharding the optimizer states, gradients, and weights in this way, respectively. Since all have the same communication cost<d-footnote>Technically, FSDP adds communication in the forward pass that pure DP doesn't have, but this is in the same proportion as the backward pass so it should have no effect on the comms roofline. The key here is that ZeRO-3 turns a backward-pass AllReduce into an AllGather and a ReduceScatter, which have the same total comms volume.</d-footnote>, we can basically always do ZeRO-3 sharding, which shards the parameters, gradients, and optimizer states across a set of devices.
+它也常被称为 “ZeRO 分片”（Zero Redundancy Optimizer）：因为我们不做不必要的计算，也不存冗余状态。ZeRO-{1,2,3} 通常分别表示以这种方式分片优化器状态、梯度、权重。由于它们的通信成本相同<d-footnote>严格说，FSDP 相比纯 DP 确实把一部分通信放进了前向；但它与反向的 FLOPs/通信比例相同，因此不会改变“通信屋顶线”的结论。关键点是：ZeRO-3 把反向里的 AllReduce 变成 AllGather + ReduceScatter，而这两者的总通信量等价。</d-footnote>，我们基本总可以直接做 ZeRO-3：把参数、梯度、优化器状态都分片到设备上。
 
-**Why would we do this?** Standard data parallelism involves a lot of duplicated work. Each TPU AllReduces the full gradient, then updates the full optimizer state (identical work on all TPUs), then updates the parameters (again, fully duplicated). For ZeRO sharding (sharding the gradients/optimizer state), instead of an AllReduce, you can ReduceScatter the gradients, update only your shard of the optimizer state, update a shard of the parameters, then AllGather the parameters as needed for your forward pass.
+**为什么要做？** 标准数据并行有大量重复工作：每个 TPU 都对完整梯度做 AllReduce，然后各自更新一份完整优化器状态（所有 TPU 做同样工作），再更新一份完整参数（仍然重复）。而做 ZeRO 分片（对梯度/优化器状态分片）后，你可以用 ReduceScatter 替代 AllReduce，只更新自己那一份优化器状态与参数；需要用到权重时再 AllGather。
 
-**When do we become bottlenecked by communication?** Our relative FLOPs and comms costs are exactly the same as pure data parallelism, since each AllReduce in the backward pass has become an AllGather + ReduceScatter. Recall that an AllReduce is implemented as an AllGather and a ReduceScatter, each with half the cost. Here we model the forward pass since it has the same FLOPs-to-comms ratio as the backward pass:
+**什么时候会被通信卡住？** FSDP 的 FLOPs 与通信比例与纯数据并行完全相同：因为反向里的每次 AllReduce 都变成了一次 AllGather + ReduceScatter，而 AllReduce 本来也就是这两者的组合（每个占一半成本）。我们用前向来建模即可（前向与反向的 FLOPs/通信比例一致）：
 
 $$\begin{aligned}
 T_\text{math} &= \frac{2 \cdot 2 \cdot B \cdot D \cdot F}{X \cdot C} \\
@@ -294,58 +294,58 @@ T &\approx \max\left(\frac{4 \cdot B \cdot D \cdot F}{X \cdot C}, \frac{4 \cdot 
 T &\approx 4 \cdot D \cdot F \cdot \max\left(\frac{B}{X \cdot C}, \frac{1}{W_\text{ici}}\right)
 \end{aligned}$$
 
-Therefore, as with pure data-parallelism, we are compute bound when $$B / X > C / W_\text{ici}$$, i.e. when the per-device batch size $B/X$ exceeds the "ICI operational intensity" $C/W_\text{ici}$ (`4.59e14 / 1.8e11 = 2550` for v5p). This is great for us, because it means if our per-device batch size is big enough to be compute-bound for pure data-parallelism, we can — without worrying about leaving the compute-bound regime — simply upgrade to FSDP, saving ourselves a massive amount of parameter and optimizer state memory!  Though we did have to add communication to the forward pass, this cost is immaterial since it just overlaps with forward-pass FLOPs.
+因此和纯数据并行一样：当 $$B/X > C/W_\text{ici}$$（每设备 batch 大于 ICI 算术强度）时算力受限。对 TPU v5p，$C/W_{ici}=2550$（`4.59e14 / 1.8e11 = 2550`）。这对我们是个好消息：只要你的 per-device batch 足够大，让纯数据并行处于算力受限，那么你就可以**直接升级到 FSDP**，在不掉出算力受限区间的同时节省大量参数与优化器内存！虽然前向增加了通信，但它通常能与前向 FLOPs 重叠，因此影响不大。
 
-<p markdown=1 class="takeaway">**Takeaway:** Both FSDP and pure Data Parallelism become bandwidth bound on TPUv5 when the batch size per device is less than $2550 / M_X$, where $M_X$ is the number of mesh axes.</p>
+<p markdown=1 class="takeaway">**要点：**在 TPU v5 上，FSDP 与纯数据并行都会在 “每设备 batch 小于 $2550/M_X$” 时变成带宽受限，其中 $M_X$ 为使用的 mesh 轴数。</p>
 
-For example, DeepSeek-V2 (one of the only recent strong models to release information about its training batch size) used a batch size of ~40M tokens. **This would allow us to scale to roughly 47,000 chips, or around 5 TPUv5 pods, before we hit a bandwidth limit.**
+举个例子：DeepSeek-V2（少数公开训练 batch size 的强模型之一）用的 batch size 约为 40M token。**这意味着在撞上带宽上限之前，你大概能扩到 47,000 颗芯片，也就是约 5 个 TPU v5 pod。**
 
-For LLaMA-3 70B, which was trained for approximately `6.3e24 (15e12 * 70e9 * 6)` FLOPs, we could split a batch of 16M tokens over roughly `16e6 / (2550 / 3) = 18,823` chips (roughly 2 pods of 8960 chips), each with `4.59e14` FLOPs running at 50% peak FLOPs utilization (often called MFU), and **train it in approximately 17 days**. Not bad! But let's explore how we can do better.
+再比如 LLaMA-3 70B，训练总 FLOPs 约为 `6.3e24 (15e12 * 70e9 * 6)`。如果我们用 16M token 的 batch，把它分到 `16e6 / (2550 / 3) = 18,823` 颗芯片上（大约 2 个 8960 芯片的 pod），每颗芯片 `4.59e14` FLOPs，并以 50% 峰值利用率（MFU）运行，那么 **大约 17 天就能训练完**。很不错！但我们还能做得更好。
 
-<p markdown=1 class="takeaway">**Note on critical batch size**: somewhat unintuitively, we become more communication bottlenecked as our total batch size decreases (with fixed chip number). Data parallelism and FSDP let us scale to arbitrarily many chips so long as we can keep increasing our batch size! However, in practice, as our batch size increases, we tend to see diminishing returns in training since our gradients become almost noise-free. We also sometimes see training instability. Thus, the game of finding an optimal sharding scheme in the "unlimited compute regime" often starts from a fixed batch size, determined by scaling laws, and a known (large) number of chips, and then aims to find a partitioning that allows us to fit that small batch size on so many chips.</p>
+<p markdown=1 class="takeaway">**关于“临界 batch size”的提醒：**有点反直觉：当芯片数固定时，总 batch size 越小，我们越容易被通信卡住。数据并行与 FSDP 允许你扩到任意多芯片——前提是你也能持续增大 batch size！但实践中，batch 太大往往收益递减：梯度越来越“没噪声”，训练效果可能不再变好，甚至会不稳定。因此在“算力无限”的设定里，很多时候我们是从一个固定 batch size 出发（由 scaling laws 决定），给定很多芯片，然后再去找一种分片方式，让这么小的 batch 能在这么多芯片上跑得动。</p>
 
-### Tensor Parallelism
+### 张量并行
 
-**Syntax:** $$\text{In}[B, D_Y] \cdot_D W_\text{in}[D, F_Y] \cdot_F W_\text{out}[F_Y, D] \rightarrow \text{Out}[B, D_Y]$$ (we use $$Y$$ to eventually combine with FSDP)
+**记号：** $$\text{In}[B, D_Y] \cdot_D W_\text{in}[D, F_Y] \cdot_F W_\text{out}[F_Y, D] \rightarrow \text{Out}[B, D_Y]$$（这里用 $$Y$$ 是为了后面与 FSDP 组合）
 
-In a fully-sharded data-parallel AllReduce we move the weights across chips. We can also shard the feedforward dimension of the model and move the activations during the layer — this is called "1D model parallelism" or Megatron sharding<d-cite key="megatron"></d-cite>. This can unlock a smaller efficient batch size per pod. The figure below shows an example of a single matrix sharded in this way:
+在全分片数据并行里，我们搬的是权重；而另一条路是：把模型的前馈维度分片，把层内的激活在设备间搬来搬去——这就是 “1D 模型并行” 或 Megatron 分片<d-cite key="megatron"></d-cite>。它可以让我们在一个 pod 内用更小的有效 batch size 仍保持高效。下面图展示了把单个矩阵这样分片的例子：
 
-{% include figure.liquid path="assets/img/model-parallelism.png" class="img-fluid" caption="<b>Figure:</b> an example of basic tensor parallelism. Since we're only sharding our activations over Y (unlike in FSDP where we shard over X), we replicate our activations over X. Using our standard syntax, this is <b>A</b>[B, D<sub>Y</sub>] * <b>B</b>[D, F<sub>Y</sub>] -> <b>C</b>[B, F<sub>Y</sub>]. Because we're only sharding over one of the contracting dimensions, we typically AllGather the activations <b>A</b> before the matmul." %}
+{% include figure.liquid path="assets/img/model-parallelism.png" class="img-fluid" caption="<b>图：</b> 基础张量并行示意图。由于我们只在 Y 上分片激活（不同于 FSDP 在 X 上分片），因此激活在 X 上是复制的。用我们的语法就是：<b>A</b>[B, D<sub>Y</sub>] * <b>B</b>[D, F<sub>Y</sub>] -> <b>C</b>[B, F<sub>Y</sub>]。因为只在一个缩并维度上分片，通常需要在 matmul 前先 AllGather 激活 <b>A</b>。" %}
 
-As noted, **In\[B, D<sub>Y</sub>\] \*<sub>D</sub> W<sub>in</sub>\[D, F<sub>Y</sub>\] \*<sub>F</sub> W<sub>out</sub>\[F<sub>Y</sub>, D\] \-\> Out\[B, D<sub>Y</sub>\] means we have to gather our activations before the first matmul. This is cheaper than ZeRO sharding when the activations are smaller than the weights.** This is typically true only with some amount of ZeRO sharding added (which reduces the size of the gather). This is one of the reasons we tend to mix ZeRO sharding and tensor parallelism.
+如图所示：**In\[B, D<sub>Y</sub>\] \*<sub>D</sub> W<sub>in</sub>\[D, F<sub>Y</sub>\] \*<sub>F</sub> W<sub>out</sub>\[F<sub>Y</sub>, D\] -> Out\[B, D<sub>Y</sub>\] 意味着我们必须在第一步 matmul 前 gather 激活。若激活比权重小，这会比 ZeRO 分片更便宜。**但这通常要叠加一定程度的 ZeRO 分片（让 gather 的量变小）才成立，这也是为什么实践中常把 ZeRO 与张量并行一起用。
 
-{% details Here's the algorithm for tensor parallelism! %}
+{% details 这里给出张量并行的完整算法。 %}
 
 <div markdown=1 class="algorithm">
 
-**Tensor Parallelism:**
+**张量并行：**
 
-**Forward pass:** need to compute Loss[B]
+**前向（Forward pass）：** 需要计算 Loss[B]
 
-1.  In[B, D] = **AllGather**(In[B, D<sub>Y</sub>]) *(on critical path)*
-2.  Tmp[B, F<sub>Y</sub>] = In[B, D] \*<sub>D</sub> W<sub>in</sub>[D, F<sub>Y</sub>] *(not sharded along contracting, so no comms)*
+1.  In[B, D] = **AllGather**(In[B, D<sub>Y</sub>]) *(在关键路径上)*
+2.  Tmp[B, F<sub>Y</sub>] = In[B, D] \*<sub>D</sub> W<sub>in</sub>[D, F<sub>Y</sub>] *(缩并维度不分片，无需通信)*
 3.  Out[B, D] {U<sub>Y</sub>} = Tmp[B, F<sub>Y</sub>] \*<sub>F</sub> W<sub>out</sub>[F<sub>Y</sub>, D]
-4.  Out[B, D<sub>Y</sub>] = **ReduceScatter**(Out[B, D] {U<sub>Y</sub>}) *(on critical path)*
+4.  Out[B, D<sub>Y</sub>] = **ReduceScatter**(Out[B, D] {U<sub>Y</sub>}) *(在关键路径上)*
 5.  Loss[B] = ...
 
-**Backward pass:** need to compute dW<sub>out</sub>[F<sub>Y</sub>, D], dW<sub>in</sub>[D, F<sub>Y</sub>]
+**反向（Backward pass）：** 需要计算 dW<sub>out</sub>[F<sub>Y</sub>, D]、dW<sub>in</sub>[D, F<sub>Y</sub>]
 
 1.  dOut[B, D<sub>Y</sub>] = ...
-2.  dOut[B, D] = **AllGather**(dOut[B, D<sub>Y</sub>]) *(on critical path)*
+2.  dOut[B, D] = **AllGather**(dOut[B, D<sub>Y</sub>]) *(在关键路径上)*
 3.  dW<sub>out</sub>[F<sub>Y</sub>, D] = Tmp[B, F<sub>Y</sub>] \*<sub>B</sub> dOut[B, D]
-4.  dTmp[B, F<sub>Y</sub>] = dOut[B, D] \*<sub>D</sub> W<sub>out</sub>[F<sub>Y</sub>, D] *(can throw away dOut[B, D] here)*
-5.  In[B, D] = **AllGather**(In[B, D<sub>Y</sub>]) *(this can be skipped by sharing with (1) from the forward pass)*
+4.  dTmp[B, F<sub>Y</sub>] = dOut[B, D] \*<sub>D</sub> W<sub>out</sub>[F<sub>Y</sub>, D] *(此处可丢弃 dOut[B, D])*
+5.  In[B, D] = **AllGather**(In[B, D<sub>Y</sub>]) *(可与前向的 (1) 共享，从而跳过)*
 6.  dW<sub>in</sub>[D, F<sub>Y</sub>] = dTmp[B, F<sub>Y</sub>] \*<sub>B</sub> In[B, D]
-7.  dIn[B, D] {U<sub>Y</sub>} = dTmp[B, F<sub>Y</sub>] \*<sub>F</sub> W<sub>in</sub>[D, F<sub>Y</sub>] *(needed for previous layers)*
-8.  dIn[B, D<sub>Y</sub>] = **ReduceScatter**(dIn[B, D] {U<sub>Y</sub>}) *(on critical path)*
+7.  dIn[B, D] {U<sub>Y</sub>} = dTmp[B, F<sub>Y</sub>] \*<sub>F</sub> W<sub>in</sub>[D, F<sub>Y</sub>] *(供前面层使用)*
+8.  dIn[B, D<sub>Y</sub>] = **ReduceScatter**(dIn[B, D] {U<sub>Y</sub>}) *(在关键路径上)*
 
 </div>
 
 {% enddetails %}
 
-One nice thing about tensor parallelism is that it interacts nicely with the two matrices in our Transformer forward pass. Naively, we would do an AllReduce after each of the two matrices. But here we first do **In[B, D<sub>Y</sub>] \* W<sub>in</sub>[D, F<sub>Y</sub>] -> Tmp[B, F<sub>Y</sub>]** and then **Tmp[B, F<sub>Y</sub>] \* W<sub>out</sub>[F<sub>Y</sub>, D] -> Out[B, D<sub>Y</sub>]**. This means we AllGather **In** at the beginning, and ReduceScatter **Out** at the end, rather than doing an AllReduce.
+张量并行有个好处：它和我们简化 Transformer 的“两张矩阵”结构配合得很好。朴素做法可能是在两次 matmul 之后都做一次 AllReduce；但这里我们先做 **In[B, D<sub>Y</sub>] * W<sub>in</sub>[D, F<sub>Y</sub>] -> Tmp[B, F<sub>Y</sub>]**，再做 **Tmp[B, F<sub>Y</sub>] * W<sub>out</sub>[F<sub>Y</sub>, D] -> Out[B, D<sub>Y</sub>]**。于是我们只需在开头 AllGather **In**，结尾 ReduceScatter **Out**，而不是做 AllReduce。
 
-**How costly is this?** Let's only model the forward pass - the backwards pass is just the transpose of each operation here. In 1D tensor parallelism we AllGather the activations before the first matmul, and ReduceScatter them after the second, sending two bytes at a time (bf16). Let's figure out when we're bottlenecked by communication.
+**代价有多大？** 我们只建模前向（反向就是这里每步的转置）。在 1D 张量并行里：第一步前要 AllGather 激活，第二步后要 ReduceScatter 激活；数据类型是 bf16（2 字节）。我们来推导什么时候通信会成为瓶颈：
 
 $$\begin{align}
 T_\text{math} & = \frac{4 \cdot B \cdot D \cdot F}{Y \cdot C} \\
@@ -354,7 +354,7 @@ T_\text{comms} & =
 \textnormal{T} & \approx \max \left(\frac{4 \cdot B \cdot D \cdot F}{Y \cdot C}, \frac{2 \cdot 2 \cdot (B \cdot D)}{W_\text{ici}}\right)
 \end{align}$$
 
-Noting that we want compute cost to be greater than comms cost, we get:
+要求计算时间大于通信时间，得到：
 
 $$\begin{align}
 \frac{4 \cdot B \cdot D \cdot F}{Y \cdot C} > \frac{2 \cdot 2 \cdot (B \cdot D)}{W_\text{ici}}
@@ -368,153 +368,152 @@ $$\begin{align}
 F > Y \cdot \frac{C}{W_\text{ici}}
 \end{align}$$
 
-Thus for instance, for TPUv5p, $C / W_{ici} = 2550$ in bf16, so we can only do tensor parallelism up to $Y < F / 2550$. When we have multiple ICI axes, our $T_\text{comms}$ is reduced by a factor of $M_Y$, so we get $Y < M_Y \cdot F / 2550$.
+例如 TPU v5p 上，$C/W_{ici}=2550$（bf16），因此张量并行最多只能做到 $Y < F/2550$。如果用了多条 ICI 轴，$T_\text{comms}$ 会再除以 $M_Y$，于是变成 $Y < M_Y \cdot F/2550$。
 
-<p markdown=1 class="takeaway">**Takeaway**: Tensor Parallelism becomes communication bound when $Y > M_Y \cdot F / 2550$. For most models this is between 8 and 16-way tensor parallelism.</p>
+<p markdown=1 class="takeaway">**要点：**当 $Y > M_Y \cdot F/2550$ 时，张量并行会变成通信受限。对多数模型这大概对应 8～16 路张量并行。</p>
 
-**Note that this doesn't depend on the precision of the computation**, since e.g. for int8, on TPUv5p, $$C_\text{int8} / W_{ici}$$ is $$5100$$ instead of $$2550$$ but the comms volume is also halved, so the two factors of two cancel.
+**注意这个条件与计算精度无关**：例如 int8 在 TPU v5p 上 $$C_\text{int8}/W_{ici}$$ 会从 2550 变成 5100，但通信量也减半，两个 2 正好抵消。
 
-**Let's think about some examples:**
+**看几个例子：**
 
-* On TPUv5p with LLaMA 3-70B with $$D = 8192,$$ $$F \approx 30,000$$, we can comfortably do 8-way tensor parallelism, but will be communication bound on 16 way tensor parallelism. The required F for 8-way model sharding is 20k.
+* 在 TPU v5p 上训练 LLaMA 3-70B：$$D=8192$$，$$F\approx 30{,}000$$，可以舒服地做 8 路张量并行，但 16 路会通信受限。8 路分片所需的 F 阈值约为 20k。
+* Gemma 7B：$$F\approx 50k$$，通信受限发生在约 19 路张量并行；因此 16 路大概率仍能保持不错的效率。
 
-* For Gemma 7B, $$F \approx 50k$$, so we become communication bound with 19-way tensor parallelism. That means we could likely do 16-way and still see good performance.
+### FSDP 与张量并行的组合
 
-### Combining FSDP and Tensor Parallelism
+**记号：** $$\text{In}[B_X, D_Y] \cdot_D W_\text{in}[D_X, F_Y] \cdot_F W_\text{out}[F_Y, D_X] \rightarrow \text{Out}[B_X, D_Y]$$
 
-**Syntax:** $$\text{In}[B_X, D_Y] \cdot_D W_\text{in}[D_X, F_Y] \cdot_F W_\text{out}[F_Y, D_X] \rightarrow \text{Out}[B_X, D_Y]$$
+FSDP 与张量并行可以组合在一起，这是它们很棒的一点。把 **W<sub>in</sub>** 与 **W<sub>out</sub>** 在 X/Y 两个轴上都分片，既能省内存也能省计算。由于 batch 在 X 上分片，模型并行的 AllGather 激活量会变小；由于 F 在 Y 上分片，FSDP gather 权重的通信量也会变小。两者组合能把有效 batch size 再压低一截。
 
-The nice thing about FSDP and tensor parallelism is that they can be combined. By sharding **W<sub>in</sub>** and **W<sub>out</sub>** along both axes we both save memory and compute. Because we shard B along X, we reduce the size of the model-parallel AllGathers, and because we shard F along Y, we reduce the communication overhead of FSDP. This means a combination of the two can get us to an even lower effective batch size than we saw above.
+{% include figure.liquid path="assets/img/mixed-fsdp-model-parallelism.png" class="img-fluid" caption="<b>图：</b> FSDP + 张量并行的组合示意图：与前面几种不同的是，这里模型参数不再有重复拷贝。" %}
 
-{% include figure.liquid path="assets/img/mixed-fsdp-model-parallelism.png" class="img-fluid" caption="<b>Figure:</b> a diagram combining FSDP and tensor parallelism. Unlike the other cases, there is no duplication of model parameters." %}
-
-{% details Here's the full algorithm for mixed FSDP + tensor parallelism. While we have a lot of communication, all our AllGathers and ReduceScatters are smaller because we have batch-sharded our activations and tensor sharded our weights much more! %}
+{% details 这里给出 FSDP + 张量并行的完整算法。虽然通信看起来很多，但因为激活做了 batch 分片、权重做了 tensor 分片，因此所有 AllGather/ReduceScatter 的对象都更小。 %}
 
 <div markdown=1 class="algorithm">
 
-**Forward pass:** need to compute Loss[B]
+**前向（Forward pass）：** 需要计算 Loss[B]
 
-1.  In[B<sub>X</sub>, D] = **AllGather**<sub>Y</sub>(In[B<sub>X</sub>, D<sub>Y</sub>]) *(on critical path)*
-2.  W<sub>in</sub>[D, F<sub>Y</sub>] = **AllGather**<sub>X</sub>(W<sub>in</sub>[D<sub>X</sub>, F<sub>Y</sub>]) *(can be done ahead of time)*
+1.  In[B<sub>X</sub>, D] = **AllGather**<sub>Y</sub>(In[B<sub>X</sub>, D<sub>Y</sub>]) *(在关键路径上)*
+2.  W<sub>in</sub>[D, F<sub>Y</sub>] = **AllGather**<sub>X</sub>(W<sub>in</sub>[D<sub>X</sub>, F<sub>Y</sub>]) *(可提前做)*
 3.  Tmp[B<sub>X</sub>, F<sub>Y</sub>] = In[B<sub>X</sub>, D] \*<sub>D</sub> W<sub>in</sub>[D, F<sub>Y</sub>]
-4.  W<sub>out</sub>[F<sub>Y</sub>, D] = **AllGather**<sub>X</sub>(W<sub>out</sub>[F<sub>Y</sub>, D<sub>X</sub>]) *(can be done ahead of time)*
+4.  W<sub>out</sub>[F<sub>Y</sub>, D] = **AllGather**<sub>X</sub>(W<sub>out</sub>[F<sub>Y</sub>, D<sub>X</sub>]) *(可提前做)*
 5.  Out[B<sub>X</sub>, D] {U<sub>Y</sub>} = Tmp[B<sub>X</sub>, F<sub>Y</sub>] \*<sub>F</sub> W<sub>out</sub>[F<sub>Y</sub>, D]
-6.  Out[B<sub>X</sub>, D<sub>Y</sub>] = **ReduceScatter**<sub>Y</sub>(Out[B<sub>X</sub>, D] {U<sub>Y</sub>}) *(on critical path)*
+6.  Out[B<sub>X</sub>, D<sub>Y</sub>] = **ReduceScatter**<sub>Y</sub>(Out[B<sub>X</sub>, D] {U<sub>Y</sub>}) *(在关键路径上)*
 7.  Loss[B<sub>X</sub>] = ...
 
-**Backward pass:** need to compute dW<sub>out</sub>[F<sub>Y</sub>, D<sub>X</sub>], dW<sub>in</sub>[D<sub>X</sub>, F<sub>Y</sub>]
+**反向（Backward pass）：** 需要计算 dW<sub>out</sub>[F<sub>Y</sub>, D<sub>X</sub>]、dW<sub>in</sub>[D<sub>X</sub>, F<sub>Y</sub>]
 
 1.  dOut[B<sub>X</sub>, D<sub>Y</sub>] = ...
-2.  dOut[B<sub>X</sub>, D] = **AllGather**<sub>Y</sub>(dOut[B<sub>X</sub>, D<sub>Y</sub>]) *(on critical path)*
+2.  dOut[B<sub>X</sub>, D] = **AllGather**<sub>Y</sub>(dOut[B<sub>X</sub>, D<sub>Y</sub>]) *(在关键路径上)*
 3.  dW<sub>out</sub>[F<sub>Y</sub>, D] {U<sub>X</sub>} = Tmp[B<sub>X</sub>, F<sub>Y</sub>] \*<sub>B</sub> dOut[B<sub>X</sub>, D]
 4.  dW<sub>out</sub>[F<sub>Y</sub>, D<sub>X</sub>] = **ReduceScatter**<sub>X</sub>(dW<sub>out</sub>[F<sub>Y</sub>, D] {U<sub>X</sub>})
-5.  W<sub>out</sub>[F<sub>Y</sub>, D] = **AllGather**<sub>X</sub>(W<sub>out</sub>[F<sub>Y</sub>, D<sub>X</sub>]) *(can be done ahead of time)*
-6.  dTmp[B<sub>X</sub>, F<sub>Y</sub>] = dOut[B<sub>X</sub>, D] \*<sub>D</sub> W<sub>out</sub>[F<sub>Y</sub>, D] *(can throw away dOut[B, D] here)*
-7. In[B<sub>X</sub>, D] = **AllGather**<sub>Y</sub>(In[B<sub>X</sub>, D<sub>Y</sub>]) *(not on critical path + this can be shared with (2) from the previous layer)*
+5.  W<sub>out</sub>[F<sub>Y</sub>, D] = **AllGather**<sub>X</sub>(W<sub>out</sub>[F<sub>Y</sub>, D<sub>X</sub>]) *(可提前做)*
+6.  dTmp[B<sub>X</sub>, F<sub>Y</sub>] = dOut[B<sub>X</sub>, D] \*<sub>D</sub> W<sub>out</sub>[F<sub>Y</sub>, D] *(此处可丢弃 dOut[B, D])*
+7.  In[B<sub>X</sub>, D] = **AllGather**<sub>Y</sub>(In[B<sub>X</sub>, D<sub>Y</sub>]) *(不在关键路径；也可与上一层的 (2) 共享)*
 8.  dW<sub>in</sub>[D, F<sub>Y</sub>] {U<sub>X</sub>} = dTmp[B<sub>X</sub>, F<sub>Y</sub>] \*<sub>B</sub> In[B<sub>X</sub>, D]
 9.  dW<sub>in</sub>[D<sub>X</sub>, F<sub>Y</sub>] = **ReduceScatter**<sub>X</sub>(dW<sub>in</sub>[D, F<sub>Y</sub>] {U<sub>X</sub>})
-10. W<sub>in</sub>[D, F<sub>Y</sub>] = **AllGather**<sub>X</sub>(W<sub>in</sub>[D<sub>X</sub>, F<sub>Y</sub>]) *(can be done ahead of time)*
-11. dIn[B<sub>X</sub>, D] {U<sub>Y</sub>} = dTmp[B<sub>X</sub>, F<sub>Y</sub>] \*<sub>F</sub> W<sub>in</sub>[D, F<sub>Y</sub>] *(needed for previous layers)*
-12. dIn[B<sub>X</sub>, D<sub>Y</sub>] = **ReduceScatter**<sub>Y</sub>(dIn[B<sub>X</sub>, D] {U<sub>Y</sub>}) *(on critical path)*
+10. W<sub>in</sub>[D, F<sub>Y</sub>] = **AllGather**<sub>X</sub>(W<sub>in</sub>[D<sub>X</sub>, F<sub>Y</sub>]) *(可提前做)*
+11. dIn[B<sub>X</sub>, D] {U<sub>Y</sub>} = dTmp[B<sub>X</sub>, F<sub>Y</sub>] \*<sub>F</sub> W<sub>in</sub>[D, F<sub>Y</sub>] *(供前面层使用)*
+12. dIn[B<sub>X</sub>, D<sub>Y</sub>] = **ReduceScatter**<sub>Y</sub>(dIn[B<sub>X</sub>, D] {U<sub>Y</sub>}) *(在关键路径上)*
 
 </div>
 
 {% enddetails %}
 
-**What's the right combination of FSDP and TP?** A simple but key maxim is that FSDP moves weights and tensor parallelism moves activations. That means as our batch size shrinks (especially as we do more data parallelism), tensor parallelism becomes cheaper because our activations per-shard are smaller.
+**FSDP 与 TP 怎么配？** 一个简单但非常关键的经验法则是：FSDP 主要在搬权重，张量并行主要在搬激活。这意味着当总 batch 变小（尤其是你做更多数据并行时），张量并行会更便宜，因为每个 shard 的激活更小：
 
-* Tensor parallelism performs $$\mathbf{AllGather}_Y([B_X, D_Y])$$ which shrinks as $$X$$ grows.
-* FSDP performs $$\mathbf{AllGather}_X([D_X, F_Y])$$ which shrinks as $$Y$$ grows.
+* 张量并行需要 $$\mathbf{AllGather}_Y([B_X, D_Y])$$，当 $$X$$ 变大时它会变小。
+* FSDP 需要 $$\mathbf{AllGather}_X([D_X, F_Y])$$，当 $$Y$$ 变大时它会变小。
 
-Thus by combining both we can push our minimum batch size per replica down even more. We can calculate the optimal amount of FSDP and TP in the same way as above:
+因此把两者组合，我们还能把每副本的最小 batch size 再压低。我们用和上面同样的方法来算“最优的 FSDP 与 TP 配比”：
 
-Let $$X$$ be the number of chips dedicated to FSDP and $$Y$$ be the number of chips dedicated to tensor parallelism. Let $$N$$ be the total number of chips in our slice with $$N=XY$$. Let $$M_X$$ and $$M_Y$$ be the number of mesh axes over which we do FSDP and TP respectively (these should roughly sum to 3). We'll purely model the forward pass since it has the most communication per FLOP. Then adding up the comms in the algorithm above, we have
+令 $$X$$ 为 FSDP 使用的芯片数，$$Y$$ 为张量并行使用的芯片数，总芯片数 $$N=XY$$。令 $$M_X$$ 与 $$M_Y$$ 分别为 FSDP 与 TP 各自跨的 mesh 轴数（两者之和大致为 3）。我们只建模前向（它的通信/FLOPs 比最高）。把上面算法里的通信项加起来：
 
 $$T_\text{FSDP comms}(B, X, Y) = \frac{2\cdot 2\cdot D \cdot F}{Y \cdot W_\text{ici} \cdot M_X}$$
 
 $$T_\text{TP comms}(B, X, Y) = \frac{2 \cdot 2 \cdot B \cdot D}{X \cdot W_\text{ici} \cdot M_Y}$$
 
-And likewise our total FLOPs time is
+对应的 FLOPs 时间为：
 
 $$T_\text{math} = \frac{2\cdot 2 \cdot B \cdot D \cdot F}{N \cdot C}.$$
 
-To simplify the analysis, we make two assumptions: first, we allow $X$ and $Y$ to take on non-integer values (as long as they are positive and satisfy $XY=N$); second, we assume that we can fully overlap comms on the $X$ and $Y$ axis with each other. Under the second assumption, the total comms time is
+为了简化，我们做两个假设：第一，允许 $X$、$Y$ 取非整数值（只要正且满足 $XY=N$）；第二，假设 X 轴与 Y 轴上的通信可以完全相互重叠。第二个假设下，总通信时间为：
 
 $$T_\text{comms} = \max\left(T_\text{FSDP comms}, T_\text{TP comms}\right)$$
 
-Before we ask under what conditions we'll be compute-bound, let's find the optimal values for $X$ and $Y$ to minimize our total communication. Since our FLOPs is independent of $X$ and $Y$, the optimal settings are those that simply minimize comms. To do this, let's write $T_\text{comms}$ above in terms of $X$ and $N$ (which is held fixed, as it's the number of chips in our system) rather than $X$ and $Y$:
+在问“什么时候算力受限”之前，我们先找 $X$、$Y$ 的最优值，使通信最小。因为 FLOPs 与 $X$、$Y$ 无关，所以最优就是让 comms 最小。把 $T_\text{comms}$ 用 $X$ 与 $N$ 表示（$N$ 固定）：
 
 $$T_\text{comms} (X) = \frac{4D}{W_\text{ici}} \max\left(\frac{F \cdot X}{N \cdot M_X}, \frac{B}{X \cdot M_Y}\right)$$
 
-Because $T_\text{FSDP comms}$ is monotonically increasing in $X$, and $T_\text{TP comms}$ is monotonically decreasing in $X$, the maximum must be minimized when $T_\text{FSDP comms} = T_\text{TP comms}$, which occurs when
+因为 $T_\text{FSDP comms}$ 随 $X$ 单调增，而 $T_\text{TP comms}$ 随 $X$ 单调减，最大值在两者相等处取到最小，因此：
 
 $$\begin{align*}
 \frac{FX_{opt}}{M_X} = \frac{BN}{X_{opt} M_Y} \rightarrow \\
 X_{opt} = \sqrt{\frac{B}{F} \frac{M_X}{M_Y} N}
 \end{align*}$$
 
-This is super useful! This tells us, for a given $B$, $F$, and $N$, what amount of FSDP is optimal. Let's get a sense of scale.  Plugging in realistic values, namely $N = 64$ (corresponding to a 4x4x4 array of chips), $B=48,000$, $F=32768$, gives roughly $X\approx 13.9$. So we would choose $X$ to be 16 and $Y$ to be 4, close to our calculated optimum.
+这个公式非常有用：给定 $B$、$F$、$N$，它直接告诉你“最优的 FSDP 程度”。代入一组现实数字感受一下：$N=64$（4x4x4 芯片阵列）、$B=48{,}000$、$F=32768$，得到 $X\approx 13.9$。因此我们会选 $X=16$、$Y=4$，与最优值很接近。
 
-<p markdown=1 class="takeaway">**Takeaway:** in general, during training, the optimal amount of FSDP is $$X_{opt} = \sqrt{\frac{B}{F} \frac{M_X}{M_Y} N}$$. </p>
+<p markdown=1 class="takeaway">**要点：**训练时最优的 FSDP 程度通常为 $$X_{opt} = \sqrt{\frac{B}{F} \frac{M_X}{M_Y} N}$$。</p>
 
-Now let's return to the question we've been asking of all our parallelism strategies: **under what conditions will we be compute-bound?** Since we can overlap FLOPs and comms, we are compute-bound when
+回到我们对所有并行策略都在追问的问题：**什么时候会算力受限？** 由于可以重叠 FLOPs 与通信，算力受限要求：
 
 $$\max\left(T_\text{FSDP comms}, T_\text{TP comms}\right) < T_\text{math}$$
 
-By letting $\alpha \equiv C / W_\text{ici}$, the ICI arithmetic intensity, we can simplify:
+令 $\alpha \equiv C/W_\text{ici}$（ICI 的算术强度），可化简为：
 
 $$\max\left(\frac{F}{Y \cdot M_X}, \frac{B}{X \cdot M_Y}\right) < \frac{B \cdot F}{N \cdot \alpha}$$
 
-Since we calculated $X_{opt}$ to make the LHS maximum equal, we can just plug it into either side (noting that $Y_{opt} = N/X_{opt}$), i.e.
+由于我们选了 $X_{opt}$ 使左侧的 max 两项相等，我们可以代入 $X_{opt}$（并注意 $Y_{opt}=N/X_{opt}$）：
 
 $$\frac{F}{N \cdot W_\text{ici} \cdot M_X} \sqrt{\frac{B}{F} \frac{M_X}{M_Y} N} < \frac{B \cdot F}{N \cdot C}$$
 
-Further simplifying, we find that
+进一步化简得到：
 
 $$ \sqrt{\frac{B\cdot F}{M_X \cdot M_Y \cdot N}} < \frac{B \cdot F}{N \cdot \alpha},$$
 
-where the left-hand-side is proportional to the communication time and the right-hand-side is proportional to the computation time. Note that while the computation time scales linearly with the batch size (as it does regardless of parallelism), the communication time scales as the square root of the batch size. The ratio of the computation to communication time thus also scales as the square root of the batch size:
+其中左边与通信时间成正比，右边与计算时间成正比。注意：计算时间随 batch 线性缩放，而通信时间随 batch 只按平方根缩放，因此二者之比也按平方根缩放：
 
 $$ \frac{T_\text{math}}{T_\text{comms}} = \frac{\sqrt{BF}\sqrt{M_X M_Y}}{\alpha \sqrt{N}}. $$
 
-To ensure that this ratio is greater than one so we are compute bound, we require
+要让比值 >1（算力受限），需要：
 
 $$ \frac{B}{N} > \frac{\alpha^2}{M_X M_Y F}$$
 
-To get approximate numbers, again plug in $F=32,768$, $\alpha=2550$, and $M_X M_Y=2$ (as it must be for a 3D mesh). This gives roughly $B/N > 99$. This roughly wins us a factor of eight compared to the purely data parallel (or FSDP) case, where assuming a 3D mesh we calculate that $B/N$ must exceed about $850$ to be compute bound.
+代入 $F=32{,}768$、$\alpha=2550$、$M_XM_Y=2$（3D mesh 必然如此），得到大约 $B/N>99$。这相比纯数据并行/纯 FSDP（3D mesh 下 $B/N$ 需要 >850 才算力受限）大约赢了 8 倍。
 
-<p markdown=1 class="takeaway">**Takeaway:** combining tensor parallelism with FSDP allows us to drop to a $B/N$ of $$2550^2 / 2F$$. This lets us handle a batch of as little as 100 per chip, which is roughly a factor of eight smaller than we could achieve with just FSDP.</p>
+<p markdown=1 class="takeaway">**要点：**把张量并行与 FSDP 结合，可以把所需的 $B/N$ 降到 $$2550^2 / 2F$$，也就是每芯片只要 ~100 的 batch 就可能保持算力受限；比只用 FSDP 小约 8 倍。</p>
 
-Below we plot the ratio of FLOPs to comms time for mixed FSDP + TP, comparing it both to only tensor parallelism (TP) and only data parallelism (FSDP), on a representative 4x4x4 chip array. While pure FSDP parallelism dominates for very large batch sizes, in the regime where batch size over number of chips is between roughly 100 and 850, a mixed FSDP + TP strategy is required in order to be compute-bound.
+下面我们画出在一组 4x4x4 芯片阵列上，最优混合 FSDP+TP 的 FLOPs/通信时间比，并与“只做 TP”与“只做 FSDP”对比。你会看到：batch 很大时纯 FSDP 最好；而当 batch/chip 介于 100～850 之间时，只有混合 FSDP+TP 才能保持算力受限。
 
-{% include figure.liquid path="assets/img/mixed-fsdp-comms-2.png" class="img-fluid" caption="<b>Figure:</b> ratio of FLOPs to comms time for optimal mixed FSDP/TP on a TPUv5p 4x4x4 slice with F=30k. As expected, tensor parallelism has a fixed ratio with batch size; ideal mixed FSDP + TP scales with $\sqrt{B}$, and FSDP scales with $B$. However, in intermediate batch size regimes, only FSDP + TP achieves a ratio greater than unity."%}
+{% include figure.liquid path="assets/img/mixed-fsdp-comms-2.png" class="img-fluid" caption="<b>图：</b> TPU v5p 4x4x4 slice、F=30k 时，最优混合 FSDP/TP 的 FLOPs/通信时间比。符合预期：纯 TP 的比值与 batch 无关；最优混合 FSDP+TP 随 $\sqrt{B}$ 变大；纯 FSDP 随 $B$ 变大。而在中间 batch 区间只有 FSDP+TP 的比值能超过 1。" %}
 
-Here's another example of TPU v5p 16x16x16 showing the FLOPs and comms time as a function of batch size for different sharding schemes.
+再看一个 TPU v5p 16x16x16 的例子：不同分片策略下，FLOPs 时间与通信时间随 batch 的变化如下：
 
-{% include figure.liquid path="assets/img/math-comms-time.png" class="img-fluid" caption="<b>Figure:</b> time taken for communication with different parallelism schemes. The black dashed line is the time taken by the matrix multiplication FLOPs, so any curve above this line is comms-bound. We note that all strategies become comms-bound below batch size 6e5, which is in line with our expected 4096 * 2550^2 / (2 * 8192 * 4) = 4e5." %}
+{% include figure.liquid path="assets/img/math-comms-time.png" class="img-fluid" caption="<b>图：</b> 不同并行策略的通信耗时。黑色虚线是 matmul FLOPs 的耗时，因此任何曲线高于黑线的区域都是通信受限。可以看到所有策略在 batch size 低于 6e5 时都会通信受限，这与我们预期的 4096 * 2550^2 / (2 * 8192 * 4) = 4e5 大致一致。" %}
 
-The black curve is the amount of time spent on model FLOPs, meaning any batch size where this is lower than all comms costs is strictly comms bound. You'll notice the black curve intersects the green curve at about `4e5`, as predicted.
+黑线是模型 FLOPs 的耗时；当它小于所有通信耗时时，必然通信受限。你会注意到黑线与绿线在约 `4e5` 相交，符合预测。
 
-Here's an interactive animation to play with this, showing the total compute time and communication time for different batch sizes:
+还有一个可交互动画（不同 batch size 下的总计算时间与通信时间）：
 
 <div class="l-page">
   <iframe src="{{ 'assets/plotly/training-roofline.html' | relative_url }}" frameborder='0' scrolling='no' height="400px" width="100%"></iframe>
 </div>
 
-You'll notice this generally agrees with the above (minimum around FSDP=256, TP=16), plus or minus some wiggle factor for some slight differences in the number of axes for each.
+你会看到它与上面的分析基本一致（最小值大约在 FSDP=256、TP=16），可能会有些小偏差，因为各策略使用的轴数并非完全相同。
 
-### Pipelining
+### 流水线并行
 
-You'll probably notice we've avoided talking about pipelining at all in the previous sections. Pipelining is a dominant strategy for GPU parallelism that is somewhat less essential on TPUs. Briefly, pipelined training involves splitting the layers of a model across multiple devices and passing the activations between pipeline stages during the forward and backward pass. The algorithm is something like:
+你可能已经发现：前面我们几乎没聊流水线并行。流水线是 GPU 并行里很重要的一条主线，但在 TPU 上相对没那么“必要”。简单说，流水线训练就是把模型层切到多个设备上，前向与反向时把激活在流水线 stage 之间传递。算法大概是：
 
-1. Initialize your data on TPU 0 with your weights sharded across the layer dimension ($W_\text{in}[L_Z, D_X, F_Y]$ for pipelining with FSDP and tensor parallelism).
-2. Perform the first layer on TPU 0, then copy the resulting activations to TPU 1, and repeat until you get to the last TPU.
-3. Compute the loss function and its derivative $\partial L / \partial x_L$.
-4. For the last pipeline stage, compute the derivatives $\partial L / \partial W_L$ and $\partial L / \partial x_{L-1}$, then copy $\partial L / \partial x_{L-1}$ to the previous pipeline stage and repeat until you reach TPU 0.
+1. 在 TPU 0 初始化数据，同时把权重沿 layer 维分片（例如结合 FSDP+TP 的流水线：$W_\text{in}[L_Z, D_X, F_Y]$）。
+2. 在 TPU 0 跑第一层，把激活拷到 TPU 1；重复直到最后一台 TPU。
+3. 计算 loss 以及其导数 $\partial L / \partial x_L$。
+4. 从最后一个 stage 开始计算 $\partial L/\partial W_L$ 与 $\partial L/\partial x_{L-1}$，把 $\partial L/\partial x_{L-1}$ 传回上一个 stage，重复直到 TPU 0。
 
-{% details Here is some (working) Python pseudo-code %}
+{% details 这里有一段（能跑的）Python 伪代码。 %}
 
-This pseudocode should run on a Cloud TPU VM. While it's not very efficient or realistic, it gives you a sense how data is being propagated across devices.
+这段伪代码可以在 Cloud TPU VM 上运行。它并不高效也不够真实，但能帮助你建立“数据如何在设备间流动”的直觉。
 
 ```python
 batch_size = 32
@@ -557,58 +556,58 @@ for i in range(num_layers - 1, -1, -1):
 
 {% enddetails %}
 
-**Why is this a good idea?** Pipelining is great for many reasons: it has a low communication cost between pipeline stages, meaning you can train very large models even with low bandwidth interconnects. This is often very useful on GPUs since they are not densely connected by ICI in the way TPUs are.
+**为什么这是个好主意？** 流水线有很多优点：stage 间通信很少，因此即使互联带宽不高也能训练很大模型。这在 GPU 上尤其有用，因为 GPU 不像 TPU 那样在 pod 内有密集的 ICI 互联。
 
-**Why is this difficult/annoying?** You might have noticed in the pseudocode above that TPU 0 is almost always idle! It's only doing work on the very first and last step of the pipeline. The period of idleness is called a pipeline bubble and is very annoying to deal with. Typically we try to mitigate this first with microbatching, which sends multiple small batches through the pipeline, keeping TPU 0 utilized for at least a larger fraction of the total step time.
+**为什么它又很烦？** 你可能注意到上面伪代码里 TPU 0 经常是“闲着的”——它只在流水线的第一步与最后一步工作。这段空闲时间叫 pipeline bubble（流水线气泡），非常讨厌。常见缓解方式是 microbatching：把多个小 batch 连续送进流水线，让 TPU 0 在更大比例的 step time 里都有事做。
 
-A second approach is to carefully overlap the forward matmul $W_i @ x_i$, the backward $dx$ matmul $W_i @ \partial L / \partial x_{i+1}$, and the $dW$ matmul $\partial L / \partial x_{i+1} @ x_i$. Since each of these requires some FLOPs, we can overlap them to fully hide the bubble. Here's a plot from the recent DeepSeek v3 paper<d-cite key="DeepSeek3"></d-cite> showing their "bubble-free" pipeline schedule:
+另一种思路是更精细地重叠三种 matmul：前向 $W_i @ x_i$，反向的 $dx$ matmul $W_i @ \partial L / \partial x_{i+1}$，以及 $dW$ matmul $\partial L / \partial x_{i+1} @ x_i$。因为三者都需要 FLOPs，如果调度得好，可以把 bubble 完全藏起来。DeepSeek v3 的论文<d-cite key="DeepSeek3"></d-cite>里给了他们 “bubble-free” 的流水线调度示意图：
 
-{% include figure.liquid path="assets/img/deepseek-pipeline.png" class="img-fluid" caption="<b>Figure:</b> the DeepSeek v3 pipeline schedule (from their <a href=\"https://arxiv.org/pdf/2412.19437\">recent paper</a>). Orange is the forward matmul, green is the dL/dx matmul, and blue is the dL/dW matmul. By prioritizing the backwards dL/dx multiplications, we can avoid \"stranding\" FLOPs." %}
+{% include figure.liquid path="assets/img/deepseek-pipeline.png" class="img-fluid" caption="<b>图：</b> DeepSeek v3 的流水线调度（来自他们的<a href=\"https://arxiv.org/pdf/2412.19437\">论文</a>）。橙色是前向 matmul，绿色是 dL/dx matmul，蓝色是 dL/dW matmul。通过优先调度反向的 dL/dx 计算，可以避免 FLOPs 被“晾着”。" %}
 
-Because it is less critical for TPUs (which have larger interconnected pods), we won't delve into this as deeply, but it's a good exercise to understand the key pipelining bottlenecks.
+由于对 TPU（pod 内互联更强、规模更大）来说流水线没那么关键，我们不展开讲太深。但理解流水线的关键瓶颈依然是个很好的练习。
 
-### Scaling Across Pods
+### 跨 Pod 扩展
 
-The largest possible TPU slice is a TPU v5p SuperPod with 8960 chips (and 2240 hosts). When we want to scale beyond this size, we need to cross the Data-Center Networking (DCN) boundary. Each TPU host comes equipped with one or several NICs (Network Interface Cards) that connect the host to other TPU v5p pods over Ethernet. As noted in the [TPU Section](../tpus), each host has about 200Gbps (25GB/s) of full-duplex DCN bandwidth, which is about 6.25GB/s full-duplex (egress) bandwidth per TPU.
+最大的 TPU slice 是 TPU v5p SuperPod：8960 芯片（2240 个 host）。要进一步扩展，就必须跨越数据中心网络（DCN）边界。每个 TPU host 上都有一个或多个 NIC（网卡），用以太网把 host 与其他 TPU v5p pod 相连。正如我们在[TPU 部分](../tpus)看到的：每个 host 大约有 200Gbps（25GB/s）的全双工 DCN 带宽，摊到每颗 TPU 约是 6.25GB/s 的全双工（egress）带宽。
 
-Typically, when scaling beyond a single pod, we do some form of model parallelism or FSDP within the ICI domain, and then pure data parallelism across multiple pods. Let $N$ be the number of TPUs we want to scale to and $M$ be the number of TPUs per ICI-connected slice. To do an AllReduce over DCN, we can do a ring-reduction over the set of pods, giving us (in the backward pass):
+通常跨 pod 扩展时，我们会在 ICI 域内做某种模型并行或 FSDP，然后在多个 pod 之间做纯数据并行。令 $N$ 为总 TPU 数，$M$ 为每个 ICI slice 的 TPU 数。要在 DCN 上做 AllReduce，可以在 pod 集合上做 ring-reduction。对反向来说：
 
 $$T_\text{math} = \frac{2 \cdot 2 \cdot 2 \cdot BDF}{N \cdot C}$$
 
 $$T_\text{comms} = \frac{2 \cdot 2 \cdot 2 \cdot DF}{M \cdot W_\text{dcn}}$$
 
-The comms bandwidth scales with $M$, since unlike ICI the total bandwidth grows as we grow our ICI domain and acquire more NICs. Simplifying, we find that $T_\text{math} > T_\text{comms}$ when
+DCN 的总带宽会随 $M$ 增长（不像 ICI，单设备带宽是常数）：ICI 域越大，NIC 越多。化简可得 $T_\text{math} > T_\text{comms}$ 的条件：
 
 $$\frac{B}{\text{slice}} > \frac{C}{W_\text{dcn}}$$
 
-For TPU v5p, the $\frac{C}{W_\text{dcn}}$ is about `4.46e14 / 6.25e9 = 71,360`. This tells us that to efficiently scale over DCN, there is a minimum batch size per ICI domain needed to egress each node.
+对 TPU v5p，$\frac{C}{W_\text{dcn}} \approx `4.46e14 / 6.25e9 = 71,360`。也就是说：想在 DCN 上高效扩展，需要每个 ICI 域（每个 pod）的 batch size 至少大到能“喂饱出网带宽”。
 
-**How much of a problem is this?** To take a specific example, say we want to train LLaMA-3 70B on TPU v5p with a BS of 2M tokens. LLaMA-3 70B has $F\approx 30,000$. From the above sections, we know the following:
+**这有多麻烦？** 举个具体例子：如果我们想在 TPU v5p 上训练 LLaMA-3 70B，batch size 取 2M token，且 $F\approx 30{,}000$。根据上文结论：
 
-* We can do Tensor Parallelism up to $Y = M_Y \cdot F / 2550 \approx 11 \cdot M_Y$.
-* We can do FSDP so long as $B / N > 2550 / M_X$. That means if we want to train with BS=2M and 3 axes of data parallelism, we'd at most be able to use $\approx 2400$ chips, roughly a quarter of a TPU v5p pod.
-* When we combine FSDP + Tensor Parallelism, become comms-bound when we have $B / N < 2550^2 / (2 \cdot 30000) = 108$, so this lets us scale to roughly 18k chips! However, the maximum size of a TPU v5p pod is 8k chips, so beyond that we have to use DCN.
+* 张量并行最多到 $Y = M_Y \cdot F/2550 \approx 11\cdot M_Y$。
+* 只做 FSDP 时，只要 $B/N > 2550/M_X$ 就还算力受限。这意味着若 BS=2M，且用 3 条轴做数据并行，那么最多只能用大约 `~2400` 颗芯片（约一个 v5p pod 的四分之一）。
+* 混合 FSDP+TP 的通信阈值是 $B/N < 2550^2/(2\cdot 30000)=108$，因此理论上可以扩到约 18k 芯片。但 v5p pod 最大只有 8k 芯片，所以再往上就必须用 DCN。
 
-The TLDR is that we have a nice recipe for training with BS=1M, using roughly X (FSDP) = 1024 and Y (TP) = 8, but with BS=2M we need to use DCN. As noted above, we have a DCN arithmetic intensity of $\text{71,360}$, so we just need to make sure our batch size per ICI domain is greater than this. This is trivial for us, since with 2 pods we'd have a per-pod BS of 1M, and a per TPU batch size of 111, which is great (maybe cutting it a bit close, but theoretically sound).
+TL;DR：若 BS=1M，我们可以用一个很好的配方：大约 X（FSDP）=1024、Y（TP）=8；但 BS=2M 时需要跨 DCN。DCN 的算术强度是 `71,360`，因此只要保证每个 ICI 域的 batch size 大于它即可。这对我们并不难：例如 2 个 pod 时，每个 pod 的 BS 是 1M，每个 TPU 的 batch size 是 111，理论上很稳（可能略接近边界，但可接受）。
 
-<p markdown=1 class="takeaway">**Takeaway:** Scaling across multiple TPU pods is fairly straightforward using pure data parallelism so long as our per-pod batch size is at least 71k tokens.</p>
+<p markdown=1 class="takeaway">**要点：**跨多个 TPU pod 扩展，用纯数据并行通常就够了——只要每个 pod 的 batch size 至少约 71k token。</p>
 
-## Takeaways from LLM Training on TPUs
+## 在 TPU 上训练 LLM 的要点
 
-* Increasing parallelism or reducing batch size both tend to make us more communication-bound because they reduce the amount of compute performed per chip.
+* 并行度越高、或 batch 越小，通常越容易通信受限：因为每芯片上的计算量变少了，遮不住通信。
 
-* Up to a reasonable context length (~32k) we can get away with modeling a Transformer as a stack of MLP blocks and define each of several parallelism schemes by how they shard the two/three main matmuls per layer.
+* 在合理上下文长度（~32k）以内，我们可以把 Transformer 近似成一串 MLP block，并通过“每层两/三次主要 matmul 的分片方式”来定义不同并行策略。
 
-* During training there are 4 main parallelism schemes we consider, each of which has its own bandwidth and compute requirements (data parallelism, FSDP, tensor parallelism, and mixed FSDP + tensor parallelism).
+* 训练时我们主要考虑 4 种并行策略：数据并行、FSDP、张量并行、以及 FSDP+张量并行混合；它们各自对应不同的带宽与算力约束。
 
-| **Strategy**                                 | **Description**                                                                                                                                                                            |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Data Parallelism**                         | Activations are batch sharded, everything else is fully-replicated, we all-reduce gradients during the backward pass.                                                                      |
-| **FSDP**                                     | Activations, weights, and optimizer are batch sharded, weights are gathered just before use, gradients are reduce-scattered.                                                               |
-| **Tensor Parallelism (aka Megatron, Model)** | Activations are sharded along $$d_\text{model}$$, weights are sharded along $$d_{ff}$$, activations are gathered before W<sub>in</sub>, the result reduce-scattered after W<sub>out</sub>. |
-| **Mixed FSDP + Tensor Parallelism**          | Both of the above, where FSDP gathers the model sharded weights.                                                                                                                           |
+| **策略**                                      | **描述**                                                                                                                                                                                  |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **数据并行**                                  | 激活按 batch 分片，其他都复制；反向对梯度做 all-reduce。                                                                                                                                   |
+| **FSDP**                                      | 激活/权重/优化器都按 batch 分片；权重在用前 gather；梯度做 reduce-scatter。                                                                                                                |
+| **张量并行（Megatron / 模型并行）**           | 激活沿 $$d_\text{model}$$ 分片，权重沿 $$d_{ff}$$ 分片；W<sub>in</sub> 前 gather 激活，W<sub>out</sub> 后 reduce-scatter 结果。                                                           |
+| **混合 FSDP + 张量并行**                      | 结合上述两种：FSDP 负责 gather 模型分片后的权重；张量并行负责搬激活。                                                                                                                      |
 
-And here are the "formulas" for each method:
+并行策略的“公式”如下：
 
 $$\small
 \begin{array}{cc}
@@ -621,13 +620,13 @@ $$\small
 \hline
 \end{array}$$
 
-* Each of these strategies has a limit at which it becomes network/communication bound, based on their per-device compute and comms. Here's compute and comms per-layer, assuming $$X$$ is FSDP and $$Y$$ is tensor parallelism.
+* 每种策略都有一个“变成通信受限”的边界，取决于 per-device 的计算与通信。下面给出每层的计算与通信（假设 $$X$$ 对应 FSDP，$$Y$$ 对应张量并行）：
 
 $$
 \small
 \begin{array}{ccc}
 \text{Strategy} & \text{Compute per layer} & \text{Comms per layer} \\
-& \text{(ignoring gating einsum)} & \text{(bytes, forward + backward pass)}\\
+& \text{(忽略 gating einsum)} & \text{(bytes，前向+反向)}\\
 \hline
 \text{DP} & 4BDF/X + 8BDF/X & 0 + 8DF \\
 \text{FSDP} & 4BDF/X + 8BDF/X & 4DF + 8DF \\
@@ -636,21 +635,16 @@ $$
 \hline
 \end{array}$$
 
-* Pure data parallelism is rarely useful because the model and its optimizer state use bytes = 10x parameter count. This means we can rarely fit more than a few billion parameters in memory.
+* 纯数据并行很少够用：模型+优化器状态常约为“参数量的 10 倍字节数”，因此很难在单卡塞下超过几十亿参数。
+* 数据并行与 FSDP 会在 $$\text{每 shard 的 batch} < C/W$$ 时通信受限（网络的算术强度）。对 ICI 约为 2,550；对 DCN 约为 71,000。用更多并行轴可降低这一阈值。
+* 张量并行会在 $$|Y| > F/2550$$ 时通信受限：对多数模型约为 8～16 路，且**与 batch size 无关**。
+* 混合 FSDP+张量并行可以把 batch size 压到 $$2550^2/2F \approx 100$$，非常低。
+* 跨 pod 的数据并行要求每个 pod 的 batch size 至少约 71,000，否则会被 DCN 卡住。
+* 总体上：batch 很大或模型很小的时候，事情简单（DP 或 FSDP + 跨 pod DP 就行）。真正“有意思”的区间是中间：batch 不大不小，才需要精心设计分片。
 
-* Data parallelism and FSDP become comms bound when the $$\text{batch size per shard} < C / W$$, the arithmetic intensity of the network. For ICI this is 2,550 and for DCN this is about 71,000. This can be increased with more parallel axes.
+## 练习题
 
-* Tensor parallelism becomes comms bound when $$\lvert Y\rvert > F / 2550$$. **This is around 8-16 way for most models.** This is independent of the batch size.
-
-* Mixed FSDP + tensor parallelism allows us to drop the batch size to as low as $$2550^2 / 2F \approx 100$$. This is remarkably low.
-
-* Data parallelism across pods requires a minimum batch size per pod of roughly 71,000 before becoming DCN-bound.
-
-* Basically, if your batch sizes are big or your model is small, things are simple. You can either do data parallelism or FSDP + data parallelism across DCN. The middle section is where things get interesting.
-
-## Some Problems to Work
-
-Let's use LLaMA-2 13B as a basic model for this section. Here are the model details:
+我们用 LLaMA-2 13B 作为本节的例子。模型超参如下：
 
 | hyperparam | value  |
 | ---------- | ------ |
@@ -662,62 +656,60 @@ Let's use LLaMA-2 13B as a basic model for this section. Here are the model deta
 | H          | 128    |
 | V          | 32,000 |
 
-LLaMA-2 has separate embedding and output matrices and a gated MLP block.
+LLaMA-2 有独立的 embedding 与输出矩阵，并使用 gated MLP block。
 
-**Question 1:** How many parameters does LLaMA-2 13B have (I know that's silly but do the math)? *Note that, as in [Transformer Math](../transformers), LLaMA-3 has 3 big FFW matrices, two up-projection and one down-projection. We ignored the two "gating" einsum matrices in this section, but they behave the same as W<sub>in</sub> in this section.*
+**问题 1：** LLaMA-2 13B 有多少参数（我知道这题很傻，但请算一遍）？*注意：与[Transformer 数学](../transformers)一样，LLaMA-3 的 FFW 有 3 张大矩阵（两张 up-projection、一张 down-projection）。本节忽略了两张 gating einsum 矩阵，但它们在行为上与本节的 W<sub>in</sub> 相同。*
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-* FFW parameters: $$3LDF$$ = `8.5e9`
-* Attention parameters: $$4DNHL$$ = `4.2e9`
-* Vocabulary parameters: $$2VD$$ = `0.33e9`
-* Total: `8.5e9 + 4.2e9 + 0.33e9 = 13.0e9`, as expected!
-
-{% enddetails %}
-
-**Question 2:** Let's assume we're training with BS=16M tokens and using Adam. Ignoring parallelism for a moment, how much total memory is used by the model's parameters, optimizer state, and activations? *Assume we store the parameters in bf16 and the optimizer state in fp32 and checkpoint activations three times per layer (after the three big matmuls).*
-
-{% details Click here for the answer. %}
-
-The total memory used for the parameters (bf16) and the two optimizer states (fp32, the first and second moment accumulators) is `(2 + 4 + 4) * 13e9 ~ 130GB`. The activations after the first two matmuls are shaped $BF$ and after the last one $BD$ (per the Transformer diagram above), so the total memory for bf16 is $2 \cdot L \cdot (BD + 2 * BF) = 2LB \cdot (D + 2F)$ or `2 * 40 * 16e6 * 5,120 * (1 + 2 * 2.7) ~ 4.2e13 = 42TB`, since `B=16e6`. All other activations are more or less negligible.
+* FFW 参数：$$3LDF$$ = `8.5e9`
+* Attention 参数：$$4DNHL$$ = `4.2e9`
+* 词表参数：$$2VD$$ = `0.33e9`
+* 总计：`8.5e9 + 4.2e9 + 0.33e9 = 13.0e9`，符合预期！
 
 {% enddetails %}
 
-**Question 3:** Assume we want to train with 32k sequence length and a total batch size of 3M tokens on a TPUv5p 16x16x16 slice. Assume we want to use bfloat16 weights and a float32 optimizer, as above.
+**问题 2：** 假设我们用 BS=16M token 训练，并使用 Adam。暂时忽略并行：模型参数、优化器状态、激活总共要占多少内存？*假设参数用 bf16，优化器状态用 fp32，并且每层只 checkpoint 三次激活（在 3 个大 matmul 之后）。*
 
-1. Can we use pure data parallelism? Why or why not?
-2. Can we use pure FSDP? Why or why not? With pure FSDP, how much memory will be used per device (assume we do gradient checkpointing only after the 3 big FFW matrices).
-3. Can we use mixed FSDP + tensor parallelism? Why or why not? If so, what should $X$ and $Y$ be? How much memory will be stored per device? Using only roofline FLOPs estimates and ignoring attention, how long will each training step take at 40% MFU?
+{% details 点此查看答案 %}
 
-{% details Click here for the answer. %}
-
-First, let's write down some numbers. With 32k sequence length and a 3M batch size, we have a sequence batch size of 96. On a TPU v5p 16x16x16 slice, we have `393TB` of HBM.
-
-1. We can't use pure data parallelism, because it replicates the parameters and optimizer states on each chip, which are already around 130GB (from Q2) which is more HBM than we have per-chip (96GB).
-
-2. Let's start by looking purely at memory. Replacing BS=16M with 3M in Q2, we get `~7.86e12` total checkpoint activations, and with the 1.3e11 optimizer state this brings us to almost exactly 8e12 = 8TB. The TPUv5p slice has `393TB` of HBM in total, so we are safely under the HBM limit. Next let's look at whether we'll be comms or compute-bound. With 4096 chips and 3 axes of parallelism, we can do a minimum batch size of `850 * 4096 = 3.48M` tokens. That's slightly above our 3M batch size. So we're actually comms-bound, which is sad. So the general answer is **no, we cannot do FSDP alone**.
-
-3. Now we know our primary concern is being comms-bound, so let's plug in some numbers. First of all, we know from above that our per-chip batch size with mixed FSDP + tensor parallelism needs to be above $2550^2 / 2F = 235$ here. That means we can in theory do this! Let's figure out how much of each.
-
-We have the rule $X_{opt} = \sqrt{(B / F) \cdot (M_X / M_Y) \cdot N}$, so here we have `sqrt(3e6 * 2 * 4096 / 13824) = 1333`, meaning we'll do roughly 1024 way DP and 4 way TP. Per TPU memory will be as in (2), and step time will just be `6 * 3e6 * 13e9 / (4096 * 4.6e14 * 0.4) = 300ms`.
+参数（bf16）+ 两份优化器状态（fp32，一阶与二阶动量）的总内存是 `(2 + 4 + 4) * 13e9 ~ 130GB`。按上面的 Transformer 图：前两次 matmul 后的激活形状是 $BF$，最后一次是 $BD$，因此 bf16 的 activation 总内存是 $2 \cdot L \cdot (BD + 2 * BF) = 2LB \cdot (D + 2F)$，代入得到 `2 * 40 * 16e6 * 5,120 * (1 + 2 * 2.7) ~ 4.2e13 = 42TB`（因为 `B=16e6`）。其他激活基本可忽略。
 
 {% enddetails %}
 
-<h3 markdown=1 class="next-section">That's it for Part 5! For Part 6, which applies this content to real LLaMA models, [click here](../applied-training)!</h3>
+**问题 3：** 假设我们在 TPU v5p 16x16x16 slice 上训练：序列长度 32k，总 batch size 3M token。权重用 bfloat16，优化器用 float32（同上）。
 
-## Appendix
+1. 能不能用纯数据并行？为什么？
+2. 能不能用纯 FSDP？为什么？如果用纯 FSDP，每设备会占多少内存（假设只在 3 个大 FFW matmul 后做 checkpoint）？
+3. 能不能用混合 FSDP+张量并行？为什么？如果能，$X$ 与 $Y$ 应该怎么选？每设备会占多少内存？只用屋顶线 FLOPs 估算并忽略 attention，在 40% MFU 下，每一步训练要多久？
 
-### Appendix A: Deriving the backward pass comms
+{% details 点此查看答案 %}
 
-Above, we simplified the Transformer layer forward pass as Out[B, D] = In[B, D] *<sub>D</sub> W<sub>in</sub>[D, F] *<sub>F</sub> W<sub>out</sub>[F, D]. How do we derive the comms necessary for the backwards pass?
+先列几个数：序列长度 32k、总 batch 3M token，对应 sequence batch size 为 96。TPU v5p 的 16x16x16 slice 总 HBM 为 `393TB`。
 
-This follows fairly naturally from the rule in the previous section for a single matmul **Y = X * A**:
+1. 不能用纯数据并行：因为它会在每颗芯片上复制参数与优化器状态，而它们就已经约 130GB（见问题 2），超过单芯片 HBM（96GB）。
+
+2. 先只看内存：把问题 2 里的 BS=16M 换成 3M，可得 checkpoint 激活总量约 `~7.86e12`，再加上 `1.3e11` 的优化器状态，总计接近 `8e12 = 8TB`。slice 总 HBM 是 `393TB`，因此内存上完全没问题。再看通信是否受限：4096 芯片、3 条轴并行时，最小可行 batch 大约是 `850 * 4096 = 3.48M` token，比我们的 3M 略大。因此这里会通信受限。结论是 **不能只用 FSDP**。
+
+3. 现在主要问题是通信受限。混合 FSDP+张量并行要求每芯片 batch size 高于 $2550^2/2F$；这里该阈值是 235，因此理论上可行。用 $X_{opt}=\sqrt{(B/F)\cdot(M_X/M_Y)\cdot N}$：这里是 `sqrt(3e6 * 2 * 4096 / 13824) = 1333`，因此大致选 1024 路 DP、4 路 TP。每 TPU 内存与 (2) 相同；步时为 `6 * 3e6 * 13e9 / (4096 * 4.6e14 * 0.4) = 300ms`。
+
+{% enddetails %}
+
+<h3 markdown=1 class="next-section">第 5 部分就到这里！第 6 部分会把这些结论套到真实的 LLaMA 模型上，[点这里](../applied-training)！</h3>
+
+## 附录
+
+### 附录 A：推导反向传播的通信量
+
+上面我们把一层的前向简化为：Out[B, D] = In[B, D] *<sub>D</sub> W<sub>in</sub>[D, F] *<sub>F</sub> W<sub>out</sub>[F, D]。那么反向需要哪些通信，该怎么推？
+
+这可以从“单个 matmul **Y = X * A**”的导数关系直接得到：
 
 $$\frac{dL}{dA} = \frac{dL}{dY}\frac{dY}{dA} = X^T \left(\frac{dL}{dY}\right)$$
 
 $$\frac{dL}{dX} = \frac{dL}{dY}\frac{dY}{dX} = \left(\frac{dL}{dY}\right) A^T$$
 
-Using this, we get the following formulas (letting Tmp[B, F] stand for In[B, D] * W<sub>in</sub>[D, F]):
+据此我们得到（令 Tmp[B, F] 表示 In[B, D] * W<sub>in</sub>[D, F]）：
 
 <div markdown=1 class="algorithm">
 
@@ -728,4 +720,4 @@ Using this, we get the following formulas (letting Tmp[B, F] stand for In[B, D] 
 
 </div>
 
-Note that these formulas are mathematical statements, with no mention of sharding.  The job of the backwards pass is to compute these four quantities.  So to figure out the comms necessary, we just take the shardings of all the quantities which are to be matmulled in the four equations above (Tmp, dOut, W<sub>out</sub>, W<sub>in</sub>), which are specified by our parallelization scheme, and use the rules of sharded matmuls to figure out what comms we have to do.  Note that dOut is sharded in the same way as Out.
+注意这些公式只是数学事实，没有提任何分片。反向传播要做的事，就是把这四个量算出来。因此要推导通信，我们只需要：拿到这四条式子里参与 matmul 的量（Tmp、dOut、W<sub>out</sub>、W<sub>in</sub>）在某个并行方案下的分片方式，然后用“分片矩阵乘法规则”去推导每一步需要哪些通信。注意 dOut 的分片方式与 Out 相同。

@@ -1,8 +1,8 @@
 ---
 layout: distill
-title: "All the Transformer Math You Need to Know"
+title: "Transformer 数学：你需要知道的都在这"
 # permalink: /main/
-description: "Here we'll do a quick review of the Transformer architecture, specifically how to calculate FLOPs, bytes, and other quantities of interest."
+description: "这一节快速回顾 Transformer 架构，重点是怎么计算 FLOPs、字节数，以及其他常用的“算账指标”。"
 date: 2025-02-04
 future: true
 htmlwidgets: true
@@ -11,10 +11,10 @@ hidden: false
 section_number: 4
 
 previous_section_url: "../sharding"
-previous_section_name: "Part 3: Sharding"
+previous_section_name: "第 3 部分：分片"
 
 next_section_url: ../training
-next_section_name: "Part 5: Training"
+next_section_name: "第 5 部分：训练"
 
 giscus_comments: true
 
@@ -51,21 +51,22 @@ bibliography: main.bib
 #     for hyperlinks within the post to work correctly.
 #   - please use this format rather than manually creating a markdown table of contents.
 toc:
-  - name: "Counting Dots"
+  - name: "点积计数"
   - subsections:
-    - name: "Forward and reverse FLOPs"
-  - name: "Transformer Accounting"
-  - name: "Global FLOPs and Params Calculation"
-  - name: "Miscellaneous Math"
+    - name: "前向与反向 FLOPs"
+  - name: "Transformer 记账"
+  - name: "全局 FLOPs 与参数量计算"
+  - name: "其他零散数学"
   - subsections:
-    - name: "Sparsity and Mixture-of-Experts"
-    - name: "Gradient checkpointing"
-    - name: "Key-Value (KV) caching"
-  - name: "What Should You Take Away from this Section?"
-  - name: "A Few Problems to Work"
-  - name: "Appendix"
+    - name: "稀疏与 Mixture-of-Experts"
+    - name: "梯度检查点（checkpointing）"
+    - name: "Key-Value（KV）缓存"
+  - name: "这一节你该带走什么？"
+  - name: "练习题"
+  - name: "附录"
   - subsections:
-    - name: "Appendix A: How does Flash Attention work?"
+    - name: "附录 A：Flash Attention 是怎么工作的？"
+      id: appendix-a-how-does-flash-attention-work
 
 # Below is an example of injecting additional post-specific styles.
 # This is used in the 'Layouts' section of this post.
@@ -87,9 +88,9 @@ _styles: >
   }
 ---
 
-## Counting Dots
+## 点积计数
 
-Let's start with vectors $$x$$, $$y$$ and matrices $$A$$, $$B$$ of the following shapes:
+先从向量 $$x$$、$$y$$ 和矩阵 $$A$$、$$B$$ 开始，形状如下：
 
 $$
 \def \red#1{\textcolor{red}{#1}}
@@ -100,7 +101,7 @@ $$
 \def \gray#1{\textcolor{gray}{#1}}
 
 \begin{array}{cc}
-\textrm{array}  & \textrm{shape} \\ \hline
+\textrm{数组}  & \textrm{形状} \\ \hline
 x               & \textrm{[P]}   \\
 y               & \textrm{[P]}   \\
 A               & \textrm{[N P]} \\
@@ -109,14 +110,14 @@ B               & \textrm{[P M]} \\
 \end{array}
 $$
 
-- A dot product of $$x \cdot y$$ requires $$P$$ _adds_ and _multiplies_, or $$2P$$ floating-point operations total.
-- A matrix-vector product $$Ax$$ does $$N$$ dot-products along the rows of $$A$$, for $$2NP$$ FLOPs.
-- A matrix-matrix product $$AB$$ does a matrix-vector product for each of the $$M$$ columns of $$B$$, for $$2NPM$$ FLOPs total.
-- In general, if we have two higher dimensional arrays $$C$$ and $$D$$, where some dimensions are <span style="color:red">CONTRACTING</span> and some are <span style="color:blue">BATCHING</span>.  (e.g. $$C[\blue{GH}IJ\red{KL}], D[\blue{GH}MN\red{KL}]$$) then the FLOPs cost of this contraction is two times the product of all of the $$C$$ and $$D$$ dimensions where the batch and contraction dimensions are only counted once, (e.g. $$2\blue{GH}IJMN\red{KL}$$). Note that a dimension is only batching if it occurs in both multiplicands. (Note also that the factor of 2 won't apply if there are no contracting dimensions and this is just an elementwise product.)
+- 向量点积 $$x \cdot y$$ 需要 $$P$$ 次加法与 $$P$$ 次乘法，总计 $$2P$$ 次浮点运算（FLOPs）。
+- 矩阵-向量乘 $$Ax$$ 相当于对 $$A$$ 的每一行做一次点积，共 $$N$$ 次点积，因此是 $$2NP$$ FLOPs。
+- 矩阵-矩阵乘 $$AB$$ 可以看成对 $$B$$ 的每一列做一次矩阵-向量乘；共有 $$M$$ 列，因此总计 $$2NPM$$ FLOPs。
+- 更一般地，如果有更高维数组 $$C$$ 与 $$D$$，其中一些维度是 <span style="color:red">缩并维度（CONTRACTING）</span>，一些维度是 <span style="color:blue">批维度（BATCHING）</span>（例如 $$C[\blue{GH}IJ\red{KL}], D[\blue{GH}MN\red{KL}]$$），那么这次 contraction 的 FLOPs 开销等于：把所有维度相乘（批维度与缩并维度只算一次），再乘以 2（例如 $$2\blue{GH}IJMN\red{KL}$$）。注意：一个维度只有同时出现在两个乘数里才算 batching。（如果完全没有缩并维度，只是逐元素乘，那么就不需要那个系数 2。）
 
 $$
 \begin{array}{ccc}
-\textrm{Operation} & \textrm{FLOPs} & \textrm{Data} \\
+\textrm{操作} & \textrm{FLOPs} & \textrm{数据量} \\
 \hline
 x \cdot y  & 2P   & 2P      \\
 A x        & 2NP  & NP + P  \\
@@ -129,45 +130,45 @@ AB         & 2NPM & NP + PM \\
 \end{array}
 $$
 
-Make note of the fact that for a matrix-matrix multiply, the *compute* scales cubically $$O(N^3)$$ while the data transfer only scales quadratically $$O(N^2)$$ \- this means that as we scale up our matmul size, it becomes *easier* to hit the compute-saturated limit. This is extremely unusual, and explains in large part why we use architectures dominated by matrix multiplication \- they're amenable to being scaled!
+你可以特别记住：矩阵-矩阵乘法的*计算量*是三次增长 $$O(N^3)$$，而数据搬运只需要二次增长 $$O(N^2)$$。也就是说矩阵越大，反而越容易把算力“喂满”（更容易变成算力受限）。这在算法里非常少见，也解释了为什么我们喜欢用以矩阵乘法为主的架构——它天生适合规模化！
 
 {% include figure.liquid path="assets/img/matmul-flops.gif" class="img-fluid" %}
 
-### Forward and reverse FLOPs
+### 前向与反向 FLOPs
 
-During training, we don't particularly care about the result of a given matrix multiply; we really care about its derivative. That means we do significantly more FLOPs during backpropagation.
+训练时，我们并不真正关心某次矩阵乘法的输出本身，而更关心它对参数的导数。因此反向传播会做更多 FLOPs。
 
-If we imagine **B** is just one matrix in a larger network and **A** are our input activations with **C = A B**, the derivative of the loss **L** with respect to **B** is given by the chain rule:
+假设 **B** 是网络里的一张权重矩阵，**A** 是输入激活，且 **C = A B**。由链式法则，损失 **L** 对 **B** 的导数是：
 
 $$\frac{\partial L}{\partial B} = \frac{\partial L}{\partial C}\frac{\partial C}{\partial B} = A^T \left(\frac{\partial L}{\partial C}\right)$$
 
-which requires $2NPM$ FLOPs to compute (since it contracts over the $N$ dimension). Likewise, the derivative of the loss with respect to **A** is
+这需要 $2NPM$ FLOPs（因为沿 $N$ 维缩并）。同理，损失对 **A** 的导数是：
 
 $$\frac{\partial L}{\partial A} = \frac{\partial L}{\partial C}\frac{\partial C}{\partial A} = \left(\frac{\partial L}{\partial C}\right) B^T$$
 
-is again $2NPM$ FLOPs since **dL/dC** is a matrix of size $$[N, M]$$. While this quantity isn't the derivative w.r.t. a parameter, it's used to compute derivatives for previous layers of the network (e.g. just as dL/dC is used to compute dL/dB above).
+同样是 $2NPM$ FLOPs，因为 **dL/dC** 的形状是 $$[N, M]$$。虽然这不是“对参数的导数”，但它会被用于更前一层的参数梯度计算（正如 dL/dC 被用于上面 dL/dB 的计算）。
 
-Adding these up, we see that **during training, we have a total of 6NPM FLOPs**, compared to 2NPM during inference: 2NPM in the forward pass, 4NPM in the backward pass. Since PM is the number of parameters in the matrix, this is the simplest form of the famous $$6 * \text{num parameters} * \text{num tokens}$$ approximation of Transformer FLOPs during training: each token requires $$6 * \text{num parameters}$$ FLOPs. We'll show a more correct derivation below.
+把前向与反向加起来：**训练时总 FLOPs 是 6NPM**，而推理时只是 2NPM（前向）。也就是说：前向 2NPM，反向 4NPM。由于 $$PM$$ 正好是这张矩阵的参数量，这也就是著名的近似：训练时 Transformer 的 FLOPs 约为 $$6 \cdot \text{参数量} \cdot \text{token 数}$$——每个 token 需要 $$6 \cdot \text{参数量}$$ FLOPs。后面我们会给出更严谨一点的推导。
 
-## Transformer Accounting
+## Transformer 记账
 
-Transformers are the future. Well, they're the present at least. Maybe a few years ago, they were one of many architectures. But today, it's worth knowing pretty much every detail of the architecture. We won't reintroduce the architecture but [this blog](https://jalammar.github.io/illustrated-transformer/) and the [original Transformer paper](https://arxiv.org/abs/1706.03762) may be helpful references.
+Transformer 是未来——至少现在就是。几年前它还只是诸多架构之一；但今天你基本躲不开它，所以熟悉它的各种细节很值得。这里不再重讲架构本身，[这篇博客](https://jalammar.github.io/illustrated-transformer/) 和[原始 Transformer 论文](https://arxiv.org/abs/1706.03762)可以作为参考。
 
-Here's a basic diagram of the Transformer decoder architecture:
+下面是 Transformer decoder 的一层示意图：
 
-{% include figure.liquid path="assets/img/transformer-diagram.png" class="img-fluid" caption="<b>Figure:</b> this diagram shows one layer of a standard Transformer and flows from top-to-bottom. We use a single-letter convention to describe the shapes and layouts of arrays in a Transformer, again showing contracting dimensions in red, and batched dimensions in blue. In a given operation, the input shape is given on top-left and the parameter shape is given on the top-right, with the resulting shape below, e.g. BTD is the input shape for the gating einsum and DF is the weight shape." %}
+{% include figure.liquid path="assets/img/transformer-diagram.png" class="img-fluid" caption="<b>图：</b> 标准 Transformer 的单层结构（从上到下）。我们用“单字母”约定来表示数组的形状与布局：缩并维度用红色标出，batch 维度用蓝色标出。在一个算子里，左上角是输入形状，右上角是参数形状，下面是输出形状。例如，BTD 是 gating einsum 的输入形状，DF 是权重形状。" %}
 
-**Note [gating einsum]**: The diagram above uses a "[gating einsums](https://arxiv.org/abs/2002.05202)”<d-cite key="glu"></d-cite> where we split the up-projection matrix into two matrices ($W_\text{In1}$ and $W_\text{In2}$ above) whose outputs are elementwise multiplied as a kind of "gating function”. Not all LLMs use this, so you will sometimes see a single $W_\text{In}$ matrix and a total MLP parameter count of 2DF instead of 3DF. Typically in this case, D and F will be scaled up to keep the parameter count the same as the 3 matrix case. With that said, some form of gating einsum is used by LLaMA, DeepSeek, and many other models.
+**注（gating einsum）：** 上图使用了 “[gating einsum](https://arxiv.org/abs/2002.05202)”<d-cite key="glu"></d-cite>：把上投影矩阵拆成两张矩阵（图里的 $W_\text{In1}$ 与 $W_\text{In2}$），两路输出做逐元素乘法，形成一种“门控”。不是所有 LLM 都用它，因此你有时会看到只用一张 $W_\text{In}$，那么 MLP 的参数量就是 2DF 而不是 3DF。通常为了保持参数量一致，会把 D 与 F 做相应调大。不过，LLaMA、DeepSeek 等许多模型都用了某种形式的 gating einsum。
 
-**Note 2 [MHA attention]**: With self-attention, T and S are the same but for cross-attention they may be different. With vanilla Multi-Head Attention (MHA), N and K are the same while for [Multi-Query Attention](https://arxiv.org/abs/1911.02150) (MQA)<d-cite key="mqa"></d-cite> K=1 and for [Grouped MQA](https://arxiv.org/abs/2305.13245) (GMQA)<d-cite key="gmqa"></d-cite> K merely has to divide N.
+**注 2（MHA 注意力）：** 自注意力里 T 和 S 相同；交叉注意力里它们可以不同。普通 Multi-Head Attention（MHA）里，N（Q heads）与 K（KV heads）相同；而 [Multi-Query Attention](https://arxiv.org/abs/1911.02150)（MQA）<d-cite key="mqa"></d-cite> 里 K=1；[Grouped MQA](https://arxiv.org/abs/2305.13245)（GMQA）<d-cite key="gmqa"></d-cite> 里只要求 K 能整除 N。
 
-## Global FLOPs and Params Calculation
+## 全局 FLOPs 与参数量计算
 
-For the below we're going to compute per-layer FLOPs to avoid having to stick factors of **L** everywhere.
+下面我们按“每层”来算 FLOPs，这样就不用到处写 **L** 的系数；最后再乘回层数即可。
 
-### MLPs
+### MLP
 
-The MLPs of a Transformer typically consist of 2 input matmuls that are element-wise combined and a single output matmul:
+Transformer 的 MLP 通常包含两次输入 matmul（之后逐元素组合）和一次输出 matmul：
 
 $$
 \begin{array}{ccc}
@@ -182,9 +183,9 @@ A[B,T,\red{F}] \cdot W_{out}[\red{F}, D] & 6BTDF & DF \\[10pt]
 \end{array}
 $$
 
-### Attention
+### Attention（注意力）
 
-For the generic grouped-query attention case with different **Q** and **KV** head numbers, let us assume equal head dimension H for **Q**,**K**,**V** projections, and estimate the cost of the **QKVO** matmuls:
+考虑通用的 grouped-query attention：Q 与 KV 的 head 数不同。假设 Q/K/V 投影的 head 维度都是 H，那么 **QKVO** 四次 matmul 的成本大致是：
 
 $$
 \begin{array}{ccc}
@@ -198,7 +199,7 @@ A[B,T,\red{N}, \red{H}] \cdot W_{O}[\red{N}, \red{H}, D] & 6BTDNH & DNH \\[10pt]
 \end{array}
 $$
 
-The dot-product attention operation is more subtle, effectively being a $$TH \cdot HS$$ matmul batched over the $$B$$, $$K$$ dimensions, a softmax, and a $$TS \cdot SH$$ matmul again batched over the $$B$$, $$K$$ dimensions. We highlight the batched dims in blue:
+而点积注意力（dot-product attention）会更“绕”一点：它基本等价于一个 $$TH \cdot HS$$ 的 matmul（在 $$B$$ 与 $$K$$ 维上做 batch），加一个 softmax，再做一个 $$TS \cdot SH$$ 的 matmul（同样在 $$B$$ 与 $$K$$ 上 batch）。我们用蓝色标出 batch 维：
 
 $$
 \begin{array}{cc}
@@ -214,11 +215,11 @@ S[\blue{B}, T, \red{S}, \blue{K}, G] \cdot V[\blue{B}, \red{S}, \blue{K}, H]
 \end{array}
 $$
 
-**Note [causal masking]**: Most recent transformers use a causal mask as opposed to full bidirectional attention. In this case the useful FLOPs of the dot product operations are reduced by a factor of 1/2. To achieve this reduction in practice we need to make use of an attention kernel, rather than a naive einsum.
+**注（causal mask）：** 绝大多数现代 Transformer 用的是 causal mask（而不是双向注意力）。此时点积相关的“有效 FLOPs”大约会减少一半。想在实现里真正得到这 1/2 的收益，需要用专门的 attention kernel，而不是朴素的 einsum。
 
-### Other Operations
+### 其他算子
 
-There are several other operations happening in a Transformer.  Layernorms are comparatively cheap and can be ignored for first-order cost estimates. There is also the final enormous (though not per-layer) unembedding matrix multiply.
+Transformer 里还有一些别的算子。LayerNorm 相对便宜，一阶估算时可以忽略。还有最后那张很大的（但不是 per-layer 的）unembedding 矩阵乘法。
 
 $$
 \begin{array}{ccc}
@@ -229,9 +230,9 @@ A[B,T,\red{D}] \cdot W_{unembed}[\red{D}, V] & 6BTDV & DV \\
 \end{array}
 $$
 
-### General rule of thumb for Transformer FLOPs
+### Transformer FLOPs 的经验法则
 
-If we neglect the cost of dot-product attention for shorter-context training, then the total FLOPs across all layers is
+如果我们在短上下文训练里忽略点积注意力本身的成本，那么所有层的总 FLOPs 是：
 
 $$
 \begin{align*}
@@ -239,66 +240,53 @@ $$
 \end{align*}
 $$
 
-Leading to a famous rule of thumb for estimating dense Transformer FLOP count, ignoring the attention FLOPs. (Unembedding is another simple matmul with $6BTDV$ FLOPs and $DV$ params, and follows the same rule of thumb.)
+这就得到一个著名的经验法则：在忽略注意力 FLOPs 的情况下，dense Transformer 的训练 FLOPs 约为 $$6 \cdot \text{token 数} \cdot \text{参数量}$$。（unembedding 也是类似的 matmul：$6BTDV$ FLOPs、$DV$ 参数量，因此也符合这条法则。）
 
-### Fractional cost of attention with context length
+### 注意力成本随上下文长度的占比
 
-If we do account for dot-product attention above and assume $$F=4D$$, $$D=NH$$ (as is typical) and $$N=K$$:
+如果把点积注意力的成本也算进去，并假设 $$F=4D$$、$$D=NH$$（常见设置）、以及 $$N=K$$：
 
 $$\small{\frac{\textrm{attention FLOPs}}{\textrm{matmul FLOPs}} = \frac{12BT^2NH}{18BTDF + 24BTDNH} = \frac{12BT^2D}{4*18 BTD^2 + 24 BTD^2} = \frac{12BT^2D}{96 BTD^2} = \frac{T}{8D}}$$
 
-So the takeaway is that **dot-product attention FLOPs only become dominant during training once T>8D**. For D ~ 8k, this would be ~64K tokens. This makes some sense, since it means as the MLP size increases, the attention FLOPs become less critical. For large models, the quadratic cost of attention is not actually a huge obstacle to longer context training. However, for smaller models, even e.g. Gemma-27B, D=4608 which means attention becomes dominant around 32k sequence lengths. Flash Attention also helps alleviate the cost of long-context, which we discuss briefly [in Appendix A](#appendix-a-how-does-flash-attention-work).
+因此一个关键结论是：**训练时，点积注意力的 FLOPs 要到 T>8D 才会变成主导。** 如果 D≈8k，那就要到 ~64k token。直觉上也合理：MLP 越大，注意力 FLOPs 的相对重要性越低。对大模型来说，“注意力二次方成本”并没有想象中那么妨碍长上下文训练。当然，对小模型（例如 Gemma-27B）情况会更早出现：D=4608，则注意力在 32k 左右就会开始主导。Flash Attention 也能进一步缓解长上下文的成本，我们会在[附录 A](#appendix-a-how-does-flash-attention-work)里简要解释。
 
-## Miscellaneous Math
+## 其他零散数学
 
-### Sparsity and Mixture-of-Experts
+### 稀疏与 Mixture-of-Experts
 
-We'd be remiss not to briefly discuss Mixture of Experts (MoE) models<d-cite key="moe"></d-cite>, which replace the single dense MLP blocks in a standard Transformer with a set of independent MLPs that can be dynamically routed between. To a first approximation, **an MoE is just a normal dense model with E MLP blocks per layer**, instead of just one. Each token activates $k$ of these experts, typically $k \ll E$. The ratio $E / k$ is called the sparsity and is usually between 8 and 64 (e.g. [DeepSeek v3](https://arxiv.org/pdf/2412.19437) has effectively $k=8$, $E=256$). This increases the parameter count by $O(E)$, while multiplying the total number of activated parameters per token by $k$, compared with the dense version.
+简单聊一下 Mixture of Experts（MoE）模型<d-cite key="moe"></d-cite>：它把标准 Transformer 里那块“稠密 MLP”替换为一组独立 MLP（专家），并通过路由动态选择使用哪些专家。粗略来说：**MoE 就像“每层有 E 份 MLP 的稠密模型”**，只不过每个 token 只激活其中 $k$ 个专家（通常 $k \ll E$）。比值 $E/k$ 称为稀疏度，常见在 8–64 之间（例如 [DeepSeek v3](https://arxiv.org/pdf/2412.19437) 基本是 $k=8$、$E=256$）。这会把总参数量按 $O(E)$ 增大，但每个 token 实际使用的激活参数量只按 $k$ 增加（相对稠密模型）。
 
-{% include figure.liquid path="assets/img/moe.png" class="img-fluid img-small" caption="<b>Figure:</b> an example MoE layer with $n$ experts. The gating expert routes each token to $k$ of them, and the output of those $k$ MLPs get summed. Our parameter count is $n$ times the size of each expert, but only $k$ are used for each token. <a href=\"https://deepgram.com/learn/mixture-of-experts-ml-model-guide\">Source</a>." %}
+{% include figure.liquid path="assets/img/moe.png" class="img-fluid img-small" caption="<b>图：</b> 一个包含 $n$ 个专家的 MoE 层：gate 把每个 token 路由到其中 $k$ 个专家上，这 $k$ 个 MLP 的输出再相加。参数量是 $n$ 倍，但每个 token 只用到 $k$ 份。<a href=\"https://deepgram.com/learn/mixture-of-experts-ml-model-guide\">来源</a>。" %}
 
-Compared to a dense model, an MoE introduces new comms, primarily two AllToAlls (one before and one after the MoE block) that route tokens to the correct expert and bring them back to their home device.<d-footnote>Technically, this only happens if we are data or sequence sharded along the same axis as our experts.</d-footnote> However as we saw in the previous section, the cost of each AllToAll is only 1/4 that of a comparable AllGather along a single axis (for a bidirectional ring).
+与稠密模型相比，MoE 会引入新的通信：主要是两个 AllToAll（MoE block 之前与之后各一次），把 token 分发到对应专家上，再把结果带回“归属设备”。<d-footnote>严格说，只有当 data 或 sequence 的分片轴与 experts 的分片轴相同，这一步才会发生。</d-footnote>但正如上一节所见：在双向 ring 下，AllToAll 的成本大约只是同等 AllGather 的 1/4。
 
-### Gradient checkpointing
+### 梯度检查点（checkpointing）
 
-Backpropagation as an algorithm trades memory for compute. Instead of a backward pass requiring $$O(n_\text{layers}^2)$$ FLOPs, **it requires $$O(n_\text{layers})$$ memory**, saving all intermediate activations generated during the forward pass. While this is better than quadratic compute, it's incredibly expensive memory-wise: a model with $$B * T=4M$$ (4M total tokens per batch), L=64, and D=8192 that avoids all unnecessary backward pass compute would have to save roughly $$2 * 20 * B * T * D * L = 84TB$$ of activations in bfloat16. 20 comes from (roughly) counting every intermediate node in the Transformer diagram above, since e.g.
+从算法角度看，反向传播是在用计算换内存：如果想避免反向计算变成 $$O(n_\text{layers}^2)$$ 的 FLOPs，你通常需要 **$$O(n_\text{layers})$$ 的内存**来保存前向过程中产生的中间激活。虽然这比“二次计算”更好，但内存代价非常夸张：假设一个模型的 $$B \cdot T = 4M$$（每个 batch 总 token 数 4M）、L=64、D=8192，并且我们尽量避免任何不必要的反向重算，那么大约需要保存 $$2 * 20$$ 个中间激活节点，bfloat16 下总量约为 $$2 * 20 * B * T * D * L = 84TB$$。其中 20 大致来自于上面那张 Transformer 图里“需要保留的中间节点数”，例如：
 
 $$f(x) = \exp(g(x))$$
 
 $$\frac{df}{dx} = \exp(g(x)) \cdot \frac{dg}{dx}$$
 
-so to avoid recomputing we need to save $$g(x)$$ and $$\exp(g(x))$$ from the forward pass. To avoid saving this much memory, we can choose to only save some fraction of the intermediate activations. Here are a few strategies we use.
+为了避免重算，我们需要保存 $$g(x)$$ 以及 $$\exp(g(x))$$。为了不把内存吃爆，我们可以选择只保存一部分中间激活。常见策略有：
 
-* **Block remat**: only save the input to each layer. This is the most aggressive method we use and only saves 1 checkpoint per layer, meaning we'd only save 4.2TB in the example above. This forces us to repeat essentially all forward pass FLOPs in the backward pass, meaning we increase our FLOPs from $$6ND$$ to roughly $$8ND$$.
-* **Big matmuls only:** another simple policy is to only save the outputs of large matmuls. This lets us avoid recomputing any large matmuls during the backward pass, but still makes us recompute other activation functions and parts of attention. This reduces 20 per layer to closer to 7 per layer.
+* **Block remat：** 只保存每一层的输入。这是最激进的一种：每层只存 1 个 checkpoint，上面例子里只需要保存 4.2TB。但代价是反向里几乎要重做全部前向 FLOPs，等价于把 FLOPs 从 $$6ND$$ 提升到接近 $$8ND$$。
+* **只存大 matmul：** 另一个简单策略是只保存大矩阵乘法的输出。这能避免在反向里重算大 matmul，但仍会重算一些激活函数与注意力里的部分操作。这样每层要保存的“节点数”可以从 20 降到接近 7。
 
-This is by no means comprehensive. When using JAX, these are typically controlled by `jax.remat`/`jax.checkpoint` (you can read more [here](https://jax.readthedocs.io/en/latest/_autosummary/jax.checkpoint.html)).
+这当然不是完整列表。在 JAX 里，通常用 `jax.remat` / `jax.checkpoint` 来控制（更多见[这里](https://jax.readthedocs.io/en/latest/_autosummary/jax.checkpoint.html)）。
 
-### Key-Value (KV) caching
+### Key-Value（KV）缓存
 
-As we'll see in [Section 7](../inference), LLM inference has two key parts, prefill and generation.
+在[第 7 部分](../inference)我们会看到：LLM 推理有两块关键流程：prefill 与 generation。
 
-* **Prefill** processes a long prompt and saves its attention activations in a Key-Value Cache (KV Cache) for use in generation, specifically the key-value projections in the attention block.
-* **Generation** batches several of these KV caches together and samples tokens from each of them.
+* **Prefill**：处理长 prompt，并把注意力相关的激活保存到 Key-Value Cache（KV Cache）里，供 generation 使用；具体来说就是注意力块里的 key/value 投影。
+* **Generation**：把多个 KV cache batch 在一起，对每个请求采样新 token。
 
-Each KV cache is then effectively an array of size $[2, S, L, K, H]$ where the 2 accounts for the keys and values. This is quite large! The total size of the Key-Value cache in int8 is $2SLKH$. For a moderately-sized model with 8k context length, 64 layers, and $KH = NH = D = 8192$, this is $2 \cdot 8192 \cdot 64 \cdot 8192 = 8\text{GiB}$. You can see why we would want to use GMQA with $K \ll N$.
+因此每个 KV cache 可以看成一个大小为 $[2, S, L, K, H]$ 的数组（2 表示 key 与 value）。这其实非常大！如果用 int8，KV cache 总大小是 $2SLKH$。对一个中等规模模型：上下文 8k、64 层，并且 $KH = NH = D = 8192$，则大小为 $2 \cdot 8192 \cdot 64 \cdot 8192 = 8\text{GiB}$。你就能理解为什么我们想要 GMQA（让 $K \ll N$）了。
 
-## What Should You Take Away from this Section?
+## 这一节你该带走什么？
 
-* The overall parameters and FLOPs of a Transformer are fairly easy to calculate, and are summarized here, assuming MHA (with batch size B, vocab size V, a sequence of length T, D=d<sub>model</sub>, and F=d<sub>ff</sub>):
-
-
-<!-- $$
-\begin{array}{ccc}
-\textrm{Component} & \textrm{Params per layer} & \textrm{Training FLOPs per layer} \\
-\hline \\
-\textbf{MLP} & 3DF & 18BTDF \\[10pt]
-\textbf{Attention} & 4DNH & 24BTDNH + 12BT^2NH \\[10pt]
-\textbf{Other} & D & BTD \\[10pt]
-\textbf{Vocab} & DB \text{ (total, not per-layer)} & 12BTDV \\[10pt]
-\end{array}
-$$ -->
-
+* Transformer 的参数量与 FLOPs 并不难算。下面给出一个常用汇总，假设 MHA（batch size 为 B、词表大小为 V、序列长度为 T、D=d<sub>model</sub>、F=d<sub>ff</sub>）：
 
 | Component     | Params per layer          | Training FLOPs per layer      |
 | :------------ | :------------------------ | :---------------------------- |
@@ -307,43 +295,43 @@ $$ -->
 | **Other**     | D                         | BTD                           |
 | **Vocab**     | DV (total, not per-layer) | 12BTDV                        |
 
-* The parameter count of the MLP block dominates the total parameter count and the MLP block also dominates the FLOPs budget as long as the sequence length $T < 8D$.
-* The total FLOPs budget during training is well approximated by $$6 \cdot \text{num_params} \cdot \text{num_tokens}$$ for reasonable context lengths.
-* During inference, our KV caches are roughly $$2 \cdot S \cdot L \cdot K \cdot H$$ per cache (where K is the number of KV heads), although architectural modifications can often reduce this.
+* MLP 的参数量通常主导总参数量；并且只要序列长度 $T < 8D$，MLP 也会主导 FLOPs 预算。
+* 在合理上下文长度下，训练总 FLOPs 可以用 $$6 \cdot \text{num_params} \cdot \text{num_tokens}$$ 很好地近似。
+* 推理时，每条请求的 KV cache 大约是 $$2 \cdot S \cdot L \cdot K \cdot H$$（K 为 KV heads 数）；一些结构改动可以把它降下来。
 
-## A Few Problems to Work
+## 练习题
 
-**Question 1:** How many parameters does a model with $D=4096$, $F=4 \cdot D$, $V=32,000$, and $L=64$ have? What fraction of these are attention parameters? How large are our KV caches per token? *You can assume $N\cdot H=D$ and multi-head attention with int8 KVs.*
+**问题 1：** 一个模型取 $D=4096$、$F=4\cdot D$、$V=32{,}000$、$L=64$，它总共有多少参数？其中注意力参数占多少比例？KV cache 每个 token 多大？*可假设 $N\cdot H=D$，并使用 multi-head attention 且 KV 用 int8。*
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-1. The total parameters is roughly $$L \cdot (3DF + 4DNH + D) + 2DV$$. For the given numbers, this is $$64 \cdot (3 \cdot 4e3 \cdot 16e3 + 4 \cdot 4e3 \cdot 4e3 + 4e3) + 2 \cdot 4e3 \cdot 32e3 = 16e9$$, or 16B parameters.
-2. The ratio of attention parameters to total parameters in general is $$4DNH / (4DNH + 3DF) = 4D^2 / (4D^2 + 12D^2) = 1/4$$. This gives us roughly 1/4 of parameters are used in attention.
-3. Per token, our KV caches are $$2 \cdot L \cdot N \cdot H = 2 \cdot 64 \cdot 4096$$ in int8, which is `512kB / token`.
-
-{% enddetails %}
-
-**Question 2:** How many total FLOPs are required to perform A[B<sub>X</sub>, D<sub>Y</sub>] \*<sub>D</sub> W[D<sub>Y</sub>, F] on `{‘X': 4, ‘Y': 8, ‘Z': 4}`. How many FLOPs are performed by each TPU?
-
-{% details Click here for the answer. %}
-
-The total "theoretical” FLOPs of the operation is $$2 \cdot B \cdot D \cdot F$$. However, because the computation isn't sharded across the Z dimension, we're actually doing Z extra FLOPs, meaning $$2 \cdot B \cdot D \cdot F \cdot Z$$ total FLOPs. Since the computation is sharded across the other dimensions, the total per-device is roughly $$2 \cdot B \cdot D \cdot F / (X \cdot  Y)$$.
+1. 总参数量近似为 $$L \cdot (3DF + 4DNH + D) + 2DV$$。代入数值：$$64 \cdot (3 \cdot 4e3 \cdot 16e3 + 4 \cdot 4e3 \cdot 4e3 + 4e3) + 2 \cdot 4e3 \cdot 32e3 = 16e9$$，约 16B 参数。
+2. 注意力参数占比一般为 $$4DNH / (4DNH + 3DF) = 4D^2 / (4D^2 + 12D^2) = 1/4$$，也就是约 1/4 的参数在注意力里。
+3. 每个 token 的 KV cache（int8）大小是 $$2 \cdot L \cdot N \cdot H = 2 \cdot 64 \cdot 4096$$，约 `512kB / token`。
 
 {% enddetails %}
 
-**Question 3:** How many FLOPs are involved in performing $A[I,J,K,L] * B[I,J,M,N,O] \rightarrow C[K,L,M,N,O]$?
+**问题 2：** 在网格 `{‘X': 4, ‘Y': 8, ‘Z': 4}` 上执行 A[B<sub>X</sub>, D<sub>Y</sub>] \*<sub>D</sub> W[D<sub>Y</sub>, F] 需要多少总 FLOPs？每个 TPU 实际做多少 FLOPs？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-Following the rule above, we have I and J as contracting dimensions and K, L, M, N, and O as non-contracting dimensions. We have no "batching dimensions”, so this is just $$2 \cdot I \cdot J \cdot K \cdot L \cdot M \cdot N \cdot O$$, the product of all the axes. If we had a shared axis, it would only be counted once.
+这次操作的“理论 FLOPs”是 $$2 \cdot B \cdot D \cdot F$$。但由于计算没有沿 Z 维分片，我们实际上多做了 Z 份 FLOPs，因此总 FLOPs 是 $$2 \cdot B \cdot D \cdot F \cdot Z$$。而计算沿其他维分片，因此每设备的 FLOPs 大致为 $$2 \cdot B \cdot D \cdot F / (X \cdot Y)$$。
 
 {% enddetails %}
 
-**Question 4:** What is the arithmetic intensity of self-attention (ignoring the Q/K/V/O projections)? *Give the answer as a function of the Q and KV lengths T and S.* At what context length is attention FLOPs-bound? Given the HBM bandwidth of our TPUs, plot the effective relative cost of attention to the FFW block as the context length grows.
+**问题 3：** 计算 $A[I,J,K,L] * B[I,J,M,N,O] \rightarrow C[K,L,M,N,O]$ 需要多少 FLOPs？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-Self-attention requires loading the $$Q$$, $$K$$, and $$V$$ activations, then computing $$\text{softmax}(Q \cdot K) \cdot V$$, then writing the result back to HBM. This will be done with Flash Attention so there are some caveats to this math, but basically in bf16 self-attention performs
+按上面的规则：I 与 J 是缩并维度，K/L/M/N/O 是非缩并维度；没有 batching 维，因此 FLOPs 是 $$2 \cdot I \cdot J \cdot K \cdot L \cdot M \cdot N \cdot O$$（所有维度乘起来再乘 2）。如果有共享轴（batching），它只会被算一次。
+
+{% enddetails %}
+
+**问题 4：** 自注意力（忽略 Q/K/V/O 投影）的算术强度是多少？*把答案写成 Q 与 KV 长度 T、S 的函数。* 在什么上下文长度下注意力会 FLOPs 受限？给定 TPU 的 HBM 带宽，画出上下文变长时“注意力相对 FFW block 的有效成本”如何变化。
+
+{% details 点此查看答案 %}
+
+自注意力需要加载 $$Q$$、$$K$$、$$V$$，计算 $$\text{softmax}(Q \cdot K) \cdot V$$，再把结果写回 HBM。实际会用 Flash Attention，因此这里的估算有一些 caveat；但粗略来说，bf16 的自注意力做的是：
 
 $$\text{Q[B,T,N,H]} \rightarrow_\text{reshape} \text{Q[B, T, K, G, H]} \cdot \text{K[B, S, K, H]} \rightarrow \text{O[B, T, S, K, G]}$$
 
@@ -351,112 +339,120 @@ $$U=\text{softmax}_S(\text{O[B, T, S, K, G]})$$
 
 $$\text{U[B, T, S, K, G]} \cdot \text{V[B, S, K, H]} \rightarrow \text{X[B, T, K, G, H]}$$
 
-So our total bytes is $$2 * \text{sizeof}(Q) + 2 * \text{sizeof(K or V)} = 4BTNH + 4BSKH = 4BHK * (TG + S)$$, total FLOPs is $$4BTSNH + O(BTSN)$$ and the arithmetic intensity is $$4BTSKGH / (4BHK * (TG + S))$$.
+总字节数是 $$2 * \text{sizeof}(Q) + 2 * \text{sizeof(K or V)} = 4BTNH + 4BSKH = 4BHK * (TG + S)$$，总 FLOPs 是 $$4BTSNH + O(BTSN)$$，因此算术强度是 $$4BTSKGH / (4BHK * (TG + S))$$。
 
-So basically, during prefill we have $$S=T$$ so we have an arithmetic intensity of $$4BT^2KGH / 4BHKT \cdot (G+1) = TG/(G + 1) = O(T)$$. During generation, $$T=1$$ so we have $$4BSKGH / (4BHK \cdot (G + S)) = SG / (G + S) \rightarrow G$$ assuming $$S$$ is very large. Depending on how you interpret the question, during prefill or training self-attention is compute bound at S=240 assuming no sequence sharding. During generation, we are never compute bound because $$G$$ is small. Nonetheless, however, you can see that increasing $$G$$ leads to us being closer to compute bound.
-
-{% enddetails %}
-
-**Question 5:** At what sequence length are self-attention FLOPs equal to the QKVO projection FLOPs?
-
-{% details Click here for the answer. %}
-
-This is purely a question of when $$24BTDNH = 12BT^2NH$$. Simplifying we get $$2D = T$$, so e.g. for $$D=4096$$, this is $$8192$$. This tells us that for most reasonable context lengths, matmul FLOPs are greater.
+prefill 时 $$S=T$$，算术强度是 $$4BT^2KGH / 4BHKT \cdot (G+1) = TG/(G + 1) = O(T)$$。generation 时 $$T=1$$，得到 $$4BSKGH / (4BHK \cdot (G + S)) = SG / (G + S) \rightarrow G$$（假设 $$S$$ 很大）。从某种解读下，在不做 sequence 分片时，prefill/训练阶段自注意力在 S=240 左右就会算力受限；generation 阶段由于 $$G$$ 很小，基本不可能算力受限。不过你也能看到：增大 $$G$$ 会让它更接近算力受限。
 
 {% enddetails %}
 
-**Question 6:** Say we only save the output of each of the 7 main matmuls in a Transformer layer during our forward pass (Q, K, V, O \+ the three FFW matrices). How many extra FLOPs do we need to "rematerialize” during the backwards pass?
+**问题 5：** 在什么序列长度下，自注意力 FLOPs 与 QKVO 投影 FLOPs 相等？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-Saving only the seven matmul outputs (Q, K, V, O, W₁, W₂, W₃) means the backward pass must recompute the two attention matmuls
+这等价于解 $$24BTDNH = 12BT^2NH$$。化简得到 $$2D=T$$。例如 $$D=4096$$ 时，$T=8192$。这说明：对大多数常见上下文长度，matmul FLOPs 通常更大。
+
+{% enddetails %}
+
+**问题 6：** 假设前向时我们只保存 Transformer 一层里 7 次主要 matmul 的输出（Q/K/V/O + 三张 FFW 矩阵）。那么反向传播为了“重物化（rematerialize）”需要额外重算多少 FLOPs？
+
+{% details 点此查看答案 %}
+
+只保存 7 个 matmul 输出（Q、K、V、O、W₁、W₂、W₃）意味着反向里必须重算两次注意力 matmul：
 
 $$QK^{\top} \quad\text{and}\quad \operatorname{softmax}(QK^{\top})V.$$
 
-in order to obtain $\frac{\partial L}{\partial W_\text{O}}$.
+以便得到 $\frac{\partial L}{\partial W_\text{O}}$。
 
-Each is a $T \times T$ matmul batched over $B$ sequences and $N$ heads, so the additional FLOPs are
+每个都是一个 $T\times T$ 的 matmul，并在 $B$ 个序列与 $N$ 个 heads 上做 batch，因此额外 FLOPs 为：
 
 $$4 \; B \, T^{2} \, N \, H.$$
 
-Other recomputed operations are:
-1. $O(BTD)$ for $\frac{\partial L}{\partial W_\text{In1}}$ and $\frac{\partial L}{\partial W_\text{In2}}$.
-2. And $O(BTF)$ for $\frac{\partial L}{\partial W_\text{Out}}$.
+此外还会重算：
+1. $O(BTD)$（用于 $\frac{\partial L}{\partial W_\text{In1}}$ 与 $\frac{\partial L}{\partial W_\text{In2}}$）。
+2. $O(BTF)$（用于 $\frac{\partial L}{\partial W_\text{Out}}$）。
 
 {% enddetails %}
 
-**Question 7:** DeepSeek v3 says it was trained for 2.79M H800 hours on 14.8T tokens ([source](https://arxiv.org/pdf/2412.19437v1)). Given that it has 37B activated parameters, roughly what hardware utilization did they achieve? *Hint: note that they used FP8 FLOPs without structured sparsity.*
+**问题 7：** DeepSeek v3 说它用 2.79M H800 小时训练了 14.8T tokens（[来源](https://arxiv.org/pdf/2412.19437v1)）。已知它有 37B “激活参数”（activated parameters），他们大致达到了多少硬件利用率？*提示：它们用了不带结构化稀疏的 FP8 FLOPs。*
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-From the spec sheet [here](https://lenovopress.lenovo.com/lp1814.pdf), we find 3,026 TFLOPs/s of FP8 performance with sparsity, or typically half this (`1.513e15` FLOPs/s) without sparsity. 2.79M H800 hours means `2.79e6 * 1.513e15 * 60 * 60 = 1.52e25` total FLOPs. Given the activated parameter count of 37B, this training run should have used about `6 * 37e9 * 14.8e12 = 3.3e24` FLOPs. That means the FLOPs utilization is about `3.3e24 / 1.52e25 = 21.7%`.
+查 [规格表](https://lenovopress.lenovo.com/lp1814.pdf)：FP8（带稀疏）峰值是 3,026 TFLOPs/s；不带稀疏通常按一半算，即 `1.513e15` FLOPs/s。2.79M H800 小时对应总 FLOPs：
 
-{% enddetails %}
+`2.79e6 * 1.513e15 * 60 * 60 = 1.52e25`。
 
-**Question 8:** Mixture of Experts (MoE) models have $E$ copies of a standard dense MLP block, and each token activates $k$ of these experts. What batch size in tokens is required to be compute-bound for an MoE with weights in int8 on TPU v5e? For DeepSeek, which has 256 (routed) experts and $k=8$, what is this number?
+以激活参数 37B 估算，本次训练大约需要：
 
-{% details Click here for the answer. %}
+`6 * 37e9 * 14.8e12 = 3.3e24` FLOPs。
 
-Because we have $E$ copies of each expert, in int8, for each weight matrix we need to load $E \cdot D \cdot F$ bytes. Because each token activates $k$ experts, for each weight matrix we have $2\cdot k \cdot B \cdot D \cdot F$ FLOPs. To be compute-bound with bfloat16 FLOPs, we need an arithmetic intensity over 240 which happens when $(2\cdot k \cdot BDF) / EDF > 240$ or $k \cdot B / E > 120$.
-
-Therefore, we need $B > 120 \cdot E / k$ to be compute bound. For DeepSeek, this gives us $B > 120 \cdot 256 / 8 = 3840$. This is a remarkably large batch size at generation time.
+因此 FLOPs 利用率大约是 `3.3e24 / 1.52e25 = 21.7%`。
 
 {% enddetails %}
 
-<h3 markdown=1 class="next-section">That's it for Part 4! For Part 5 (about scaling Transformer training), [click here](../training)!</h3>
+**问题 8：** MoE 模型每层有 $E$ 份稠密 MLP，每个 token 激活其中 $k$ 个专家。若在 TPU v5e 上权重用 int8，想让 MoE 处于算力受限（compute-bound），token batch size 至少要多大？对 DeepSeek（256 个 routed expert、$k=8$）来说，这个数字是多少？
 
-## Appendix
+{% details 点此查看答案 %}
 
-### Appendix A: How does Flash Attention work?
+因为有 $E$ 份专家（int8），对每张权重矩阵，需要加载 $E\cdot D\cdot F$ 字节。每个 token 激活 $k$ 个专家，因此对每张权重矩阵有 $2\cdot k\cdot B\cdot D\cdot F$ FLOPs。要在 bfloat16 FLOPs 下算力受限，需要算术强度超过 240；当 $(2\cdot k\cdot BDF)/EDF > 240$，也就是 $k\cdot B/E > 120$ 时成立。
 
-The traditional objection to scaling Transformers to very long context is that the attention FLOPs and memory usage scale quadratically with context length. While it's true that the attention QK product has shape $[B, T, S, N]$ where B is the batch size, S and T are the Q and K sequence dims, and N is the number of heads, this claim comes with some serious caveats:
+因此需要 $B > 120 \cdot E/k$ 才能算力受限。对 DeepSeek：$B > 120 \cdot 256 / 8 = 3840$。在 generation 场景里，这是个非常大的 batch size。
 
-1. As we noted earlier, even though this is quadratic, the attention FLOPs only dominate when $$S > 8 \cdot D$$, and especially during training the memory of a single attention matrix is small compared to all of the weights and activation checkpoints living in memory, especially when sharded.
-2. We don't need to materialize the full attention matrix in order to compute attention! We can compute local sums and maxes and avoid ever materializing more than a small chunk of the array. While the total FLOPs is still quadratic, we drastically reduce memory pressure.
+{% enddetails %}
 
-This second observation was first made by [Rabe et al. 2021](https://arxiv.org/abs/2112.05682) and later in the [Flash Attention paper](https://arxiv.org/abs/2205.14135) (Dao et al. 2022). The basic idea is to compute the attention in chunks of K/V, where we compute the local softmax and some auxiliary statistics, then pass them onto the next chunk which combines them with its local chunk. Specifically, we compute
+<h3 markdown=1 class="next-section">第 4 部分就到这里！第 5 部分会讲如何扩展 Transformer 训练，[点这里](../training)！</h3>
 
-1. **M:** The running max of $$q \cdot k$$ over the sequence dimension
-2. **O:** The running full attention softmax over the sequence dimension
-3. **L:** The running denominator $$\sum_i \exp(q \cdot k_i - \text{running max})$$
+## 附录
 
-With these, we can compute the new max, the new running sum, and the new output with only a constant amount of memory. To give a sketchy description of how this works, attention is roughly this operation:
+### 附录 A：Flash Attention 是怎么工作的？ {#appendix-a-how-does-flash-attention-work}
+
+对于“把 Transformer 扩展到超长上下文”，传统的反对意见是：注意力的 FLOPs 与内存占用会随上下文长度二次增长。确实，注意力里的 QK 乘法的形状是 $[B, T, S, N]$：B 是 batch size，S/T 是 Q 与 K 的序列维度，N 是 head 数。但这句话有几个很关键的 caveat：
+
+1. 如前所述，尽管是二次增长，但注意力 FLOPs 只有在 $$S > 8\cdot D$$ 时才会主导；而且训练时，一张注意力矩阵的内存相比于内存里那堆权重与 activation checkpoints（尤其是被分片后）其实并不算大。
+2. 我们不需要把整张注意力矩阵物化出来才能算注意力！我们可以按块计算局部的和与最大值，从头到尾都只物化一小块。总 FLOPs 仍是二次的，但内存压力会大幅降低。
+
+第二点最早由 [Rabe 等人（2021）](https://arxiv.org/abs/2112.05682) 提出，后来在 [Flash Attention 论文](https://arxiv.org/abs/2205.14135)（Dao 等人，2022）里系统化。核心思路是：把 K/V 按块切开；对每块计算局部 softmax 与一些辅助统计量，再把统计量传给下一块，让下一块把自己这块的信息融合进去。具体而言，我们维护：
+
+1. **M：** 沿序列维度 $$q\cdot k$$ 的 running max
+2. **O：** running 的完整注意力输出（softmax 后乘 V 的累计结果）
+3. **L：** running 的分母 $$\sum_i \exp(q \cdot k_i - \text{running max})$$
+
+借助这些量，我们就能用常数级内存更新新的 max、running sum 与 running output。用“很粗略”的方式写，注意力大概是：
 
 $$\text{Attn}(Q, K, V) = \sum_i \frac{\exp(Q \cdot K_i - \max_j Q \cdot K_j) V_i}{\sum_l \exp(Q \cdot K_l - \max_j Q \cdot K_j)}$$
 
-The max is subtracted for numerical stability and can be added without affecting the outcome since $$\sum_i \exp(a_i + b) = \exp(b) \sum \exp(a)$$. Looking just at the denominator above,  if we imagine having two contiguous chunks of key vectors, $$K^1$$ and $$K^2$$ and we compute the local softmax sums $$L^1$$ and $$L^2$$ for each
+其中减去 max 是为了数值稳定；由于 $$\sum_i \exp(a_i + b)=\exp(b)\sum \exp(a)$$，这个变换不会改变结果。只看上面分母：假设 key 向量被切成两个相邻块 $$K^1$$ 与 $$K^2$$，分别计算局部 softmax 的和 $$L^1$$ 与 $$L^2$$：
 
 $$L^1 = \sum_i \exp(Q \cdot K_i^1 - \max_j Q \cdot K_j^1)$$
 
 $$L^2 = \sum_i \exp(Q \cdot K_i^2 - \max_j Q \cdot K_j^2)$$
 
-Then we can combine these into the full softmax sum for these two chunks together by using
+那么我们可以用
 
 $$L^\text{combined} = \exp(M^1 - \max(M^1, M^2)) \cdot L^1 + \exp(M^2 - \max(M^1, M^2)) \cdot L^2$$
 
-where
+把它们合并成“两个块一起”的完整分母，其中
 
 $$M^1 = \max_j Q \cdot K_j^1 \text{ and } M^2 = \max_j Q \cdot K_j^2$$
 
-This can be done for the full softmax as well, giving us a way of accumulating arbitrarily large softmax sums. Here's the full algorithm from the Flash Attention paper.
+完整 softmax 也能用同样方式合并，从而支持对任意长序列做累积。下面是 Flash Attention 论文里的完整算法：
 
 {% include figure.liquid path="assets/img/flash-algo.png" class="img-fluid" %}
 
-From a hardware standpoint, this lets us fit our chunk of Q into VMEM (what the algorithm above calls on-chip SRAM) so we only have to load the KV chunks on each iteration, increasing the arithmetic intensity. We can also keep the running statistics in VMEM.
+从硬件角度看，这让我们可以把一块 Q 放进 VMEM（算法图里称为 on-chip SRAM），这样每次迭代只需要加载 KV 的一个 chunk，从而提高算术强度；同时 running statistics 也能放在 VMEM 里。
 
-One last subtle point worth emphasizing is an attention softmax property that's used to make the Flash VJP (reverse mode derivative) calculation practical for training.  If we define an intermediate softmax array as:
+最后强调一个对训练很关键、也有点微妙的点：Flash Attention 的 VJP（反向模式导数）之所以可行，利用了 softmax 的一个性质。定义中间 softmax 数组：
 
 $$S_{ij} = \frac{e^{\tau q_i \cdot k_j}}{\sum_l e^{\tau q_i \cdot k_l}}$$
 
-In attention, we obtain *dS* from reverse-mode *dO* and *V* arrays:
+在注意力里，我们能从反向的 *dO* 与 *V* 得到 *dS*：
 
 $$dS_{ij} = dO_{id} \cdot_d V_{jd} = \sum_d dO_{id} V_{jd}$$
 
-During the backpropagation of this gradient to Q and K
+把这个梯度反传到 Q 与 K 时，会有：
 
 $$d(q_i \cdot k_j) = (dS_{ij} - S_{ij} \cdot_j dS_{ij}) S_{ij}$$
 
-We exploit an identity that allows us to exchange a contraction along the large key **length** dimension with a local contraction along the feature **depth** dimension.
+关键在于：我们可以把一个沿 key 的大维度（length）上的 contraction，替换为一个沿 feature 深度（depth）的小维度上的本地 contraction：
 
 $$\begin{align*}
 S_{ij} \cdot_j dS_{ij} &= \sum_j \frac{e^{\tau q_i \cdot k_j}}{\sum_k e^{\tau q_i \cdot k_k}} \sum_d dO_{id} V_{jd} \\
@@ -465,4 +461,4 @@ S_{ij} \cdot_j dS_{ij} &= \sum_j \frac{e^{\tau q_i \cdot k_j}}{\sum_k e^{\tau q_
 &= dO_{id} \cdot_d O_{id}
 \end{align*}$$
 
-This replacement is crucial for being able to implement a sequence-block *local* calculation for the VJP, and enables further clever sharding schemes like ring attention.
+这个替换对实现“按序列分块的本地 VJP 计算”至关重要，也让 ring attention 等更聪明的分片方案成为可能。

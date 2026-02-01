@@ -1,8 +1,8 @@
 ---
 layout: distill
-title: "All About Transformer Inference"
+title: "Transformer 推理全解"
 # permalink: /main/
-description: "Performing inference on a Transformer can be very different from training. Partly this is because inference adds a new factor to consider: latency. In this section, we will go all the way from sampling a single new token from a model to efficiently scaling a large Transformer across many slices of accelerators as part of an inference engine."
+description: "Transformer 的推理和训练非常不一样，其中一个原因是推理多了一个全新目标：延迟。我们会从“从模型里采样一个新 token”讲起，一路推到如何把大模型高效扩展到多个加速器 slice，并作为推理引擎的一部分稳定运行。"
 date: 2025-02-04
 future: true
 htmlwidgets: true
@@ -11,10 +11,10 @@ hidden: false
 section_number: 7
 
 previous_section_url: "../applied-training"
-previous_section_name: "Part 6: Training LLaMA"
+previous_section_name: "第 6 部分：训练 LLaMA 3"
 
 next_section_url: ../applied-inference
-next_section_name: "Part 8: Serving LLaMA"
+next_section_name: "第 8 部分：部署 LLaMA 3-70B"
 
 bibliography: main.bib
 
@@ -51,27 +51,28 @@ authors:
 #     for hyperlinks within the post to work correctly.
 #   - please use this format rather than manually creating a markdown table of contents.
 toc:
-  - name: "The Basics of Transformer Inference"
+  - name: "Transformer 推理基础"
   - subsections:
-    - name: "What do we actually want to optimize?"
-    - name: "Linear operations: what bottlenecks us?"
-    - name: "What about attention?"
-    - name: "Theoretical estimates for LLM latency and throughput"
-    - name: "What about memory?"
-    - name: "Modeling throughput and latency for LLaMA 2-13B"
-  - name: "Tricks for Improving Generation Throughput and Latency"
-  - name: "Distributing Inference Over Multiple Accelerators"
+    - name: "我们到底要优化什么？"
+    - name: "线性算子：我们被什么卡住？"
+    - name: "那注意力呢？"
+    - name: "LLM 延迟与吞吐的理论估算"
+    - name: "内存又怎样？"
+    - name: "用 LLaMA 2-13B 做个延迟/吞吐算账"
+  - name: "提升生成吞吐与延迟的技巧"
+    id: tricks-for-improving-generation-throughput-and-latency
+  - name: "把推理拆到多个加速器上"
   - subsections:
-    - name: "Prefill"
-    - name: "Generation"
-    - name: "Sharding the KV cache"
-  - name: "Designing an Effective Inference Engine"
+    - name: "Prefill（预填充）"
+    - name: "Generation（生成）"
+    - name: "KV cache 的分片"
+  - name: "设计一个高效的推理引擎"
   - subsections:
-    - name: "Continuous batching"
-    - name: "Prefix caching"
-    - name: "Let's look at an implementation: JetStream"
-  - name: "Worked Problems"
-  - name: "Appendix"
+    - name: "连续 batching"
+    - name: "前缀缓存"
+    - name: "看一个实现：JetStream"
+  - name: "练习题"
+  - name: "附录"
 
 # Below is an example of injecting additional post-specific styles.
 # This is used in the 'Layouts' section of this post.
@@ -93,165 +94,165 @@ _styles: >
   }
 ---
 
-## The Basics of Transformer Inference
+## Transformer 推理基础
 
-So you've trained a Transformer, and you want to use it to generate some new sequences. _At the end of the day, benchmark scores going up and loss curves going down are only proxies for whether something interesting is going to happen once the rubber hits the road!_<d-footnote>Historically, you can do a surprising amount of research on Transformers without ever touching inference — scoring-based multiple choice benchmarks can be run efficiently without a proper KV cache or generation loop implementation. This meant, especially in research codebases, there's often a lot of low hanging fruit in the inference codepath.</d-footnote>
+你已经训练好了一个 Transformer，现在想让它生成新序列。_说到底，benchmark 分数上涨、loss 曲线下降，都只是“上路之前的代用指标”；真正见真章还是得看推理跑起来后到底能干什么。_<d-footnote>历史上有个很有意思的事实：你可以在完全不碰推理代码的情况下做相当多的 Transformer 研究——基于打分的选择题类 benchmark 往往不需要完整的 KV cache 或 generation loop。于是尤其在研究型代码库里，推理路径经常留着很多“低垂的果子”。</d-footnote>
 
-Sampling is conceptually simple. We put a sequence in and our favorite Transformer will spit out $$\log p(\text{next token}_i \vert \text{previous tokens})$$, i.e. log-probabilities for all possible next tokens. We can sample from this distribution and obtain a new token. Append this token and repeat this process and we obtain a sequence of tokens which is a continuation of the prompt.
+采样在概念上很简单：输入一段序列，Transformer 会输出 $$\log p(\text{next token}_i \vert \text{previous tokens})$$，也就是所有候选下一个 token 的 log-prob。我们从这个分布里采样得到一个新 token，把它 append 到序列末尾，重复这个过程，就得到 prompt 的续写。
 
-{% include figure.liquid path="assets/img/naive-inference.png" class="img-fluid" caption="<b>Figure:</b> naive sampling from a Transformer. The blue logits give us a distribution over the next token that we can sample from. Note that each step re-processes the entire prefix, leading to a $\Theta(n^2)$ runtime for the algorithm." %}
+{% include figure.liquid path="assets/img/naive-inference.png" class="img-fluid" caption="<b>图：</b> 朴素的 Transformer 采样。蓝色 logits 给出下一个 token 的分布，我们从中采样。注意每一步都会重新处理整个前缀，因此整体复杂度是 $\Theta(n^2)$。" %}
 
-We have just described the naive implementation of Transformer sampling, and while it works, **we never do it in practice** because we are re-processing the entire sequence every time we generate a token. This algorithm is $$O(n^2)$$ on the FFW and $$O(n^3)$$ on the attention mechanism to generate $$n$$ tokens!
+上面描述的是朴素实现：能跑，但**实践中几乎没人这么做**。原因很简单：每生成一个 token 都要把整个序列重新跑一遍。为了生成 $$n$$ 个 token，这个算法在 FFW 上是 $$O(n^2)$$，在注意力上甚至是 $$O(n^3)$$！
 
-**How do we avoid this?** Instead of doing the full forward pass every time, it turns out we can save some intermediate activations from each forward pass that let us avoid re-processing previous tokens. Specifically, since a given token only attends to previous tokens during dot-product attention, we can simply write each token's key and value projections into a new data structure called a **KV cache**. Once we've saved these key/value projections for past tokens, future tokens can simply compute their $$q_i \cdot k_j$$ products without performing any new FLOPs on the earlier tokens. Amazing!
+**怎么避免？** 关键观察是：一个 token 只会在点积注意力里“看历史”。因此我们可以把每次前向的一些中间激活缓存起来，让后续步骤不再重算之前的 token。具体而言：把每个 token 的 key/value 投影写进一个新的数据结构：**KV cache**。当历史 token 的 key/value 已经保存后，未来 token 只需要算 $$q_i \cdot k_j$$，而不需要对“历史 token 本身”再做任何 FLOPs。很神奇！
 
-With this in mind, inference has two key parts:
+因此推理可以分成两件事：
 
-* <b style="color: red;">Prefill</b>: Given a long prompt, we process all the tokens in the prompt at the same time and save the resulting activations (specifically, the key-value projections) in a **"KV cache"**. We also save the logits for the last token.
-* <b style="color: blue;">Generation</b>: Given a KV cache and the previous logits, we incrementally sample one token from the logits, feed that token back into the Transformer, and produce a new set of logits for the next step. We also append the KV activations for that new token to the KV cache. We repeat this until we hit a special `<EOS>` token or reach some maximum length limit.
+* <b style="color: red;">Prefill（预填充）</b>：给定一个长 prompt，把 prompt 的所有 token 一次性跑完，并把得到的激活（主要是 key/value 投影）保存到 **KV cache**。同时保存最后一个 token 的 logits。
+* <b style="color: blue;">Generation（生成）</b>：给定 KV cache 和上一轮 logits，按 token 逐步采样：采一个 token，把这个 token 再喂回模型，得到下一步 logits；同时把新 token 的 key/value 追加到 KV cache。重复直到遇到 `<EOS>` 或到达长度上限。
 
-Here's a diagram of sampling with a KV cache:
+下面是带 KV cache 的采样示意图：
 
-{% include figure.liquid path="assets/img/cached-inference.png" class="img-fluid" caption="<b>Figure:</b> diagram of efficient Transformer sampling with a KV cache. <b style=\"color: red;\">Prefill</b> processes our prompt and saves all the per-token key-value activations in a cache. <b style=\"color: blue;\">Generation</b> takes this cache (and the last-token logits), samples a new token, and passes that new token through the model, attending to the KV cache and saving the new token's key-value projections back to the cache. This is an $O(n)$ algorithm in the MLP block." %}
+{% include figure.liquid path="assets/img/cached-inference.png" class="img-fluid" caption="<b>图：</b> 使用 KV cache 的高效采样流程。<b style=\"color: red;\">Prefill</b> 处理 prompt 并把每个 token 的 key/value 激活写入缓存。<b style=\"color: blue;\">Generation</b> 读取缓存（以及最后一个 token 的 logits），采样一个新 token，把它送进模型，对 KV cache 做 attention，并把新 token 的 key/value 追加回缓存。这样在 MLP block 上是 $O(n)$ 的。" %}
 
-By sampling with a KV cache, we've reduced our time complexity to generate $n$ tokens to $$O(n)$$ on the FFW and $$O(n^2)$$ on the attention, since we never reprocess a previous token. However, many forward passes are still needed to generate a sequence — that's what's happening when you query Gemini or ChatGPT and the result streams back to you. Every token is (usually) a separate (but partially cached) Transformer call to a massive model.
+使用 KV cache 后，生成 $$n$$ 个 token 的复杂度降为：FFW 上 $$O(n)$$，注意力上 $$O(n^2)$$（因为不再重算历史 token）。不过，生成一个序列仍然需要很多次前向——你在用 Gemini/ChatGPT 时看到的“逐字流式输出”，本质上就是在对一个巨大模型做一次次（部分缓存的）Transformer 调用：通常每个 token 对应一次 decode step。
 
-We will soon see that <b style="color: red;">prefill</b> and <b style="color: blue;">generation</b> are very different beasts — Transformer inference is two tasks in disguise! Compared to training, the KV cache is also a novel and significant source of complexity.
+你很快会看到：<b style="color: red;">prefill</b> 与 <b style="color: blue;">generation</b> 是完全不同的野兽——Transformer 推理其实是“一章两题”。并且相比训练，KV cache 也是一个全新的复杂度来源。
 
-### What do we actually want to optimize?
+### 我们到底要优化什么？
 
-Before we proceed further, it's worth highlighting one aspect of inference that's totally new: latency. While during training we only care about throughput (total tokens processed per second **per chip**), during inference we have to worry about how fast we're producing tokens (both the **Time To First Token (TTFT)** and the **per-token latency**). For example:
+继续之前，先强调推理里一个完全“新增”的目标：延迟。训练时我们主要关心吞吐（每秒处理多少 token，**按每芯片**算）；推理时我们还得关心“出 token 的速度”（包括 **首 token 延迟 TTFT** 与 **每 token 延迟**）。例如：
 
-* **Offline batch inference** for evals and data generation only cares about bulk cost of inference and is blind to the latency of individual samples.
-* **Chat interfaces/streaming tasks** need to run cheaply at scale while having low TTFT and generating tokens fast enough to exceed human reading speed.
-* **Edge inference** (e.g. `llama.cpp` on your laptop) only needs to service one user at a time at the lowest possible latency, potentially with heavy hardware constraints.
+* **离线批量推理**（评测、数据生成）只关心总体成本/吞吐，对单条样本的延迟基本无感。
+* **聊天界面/流式任务**希望在规模化时仍然便宜，同时 TTFT 低、生成速度要超过人类阅读速度。
+* **端侧推理**（比如你电脑上的 `llama.cpp`）通常一次只服务一个人，希望在各种硬件约束下做到尽可能低的延迟。
 
-Maximizing hardware utilization is still critical and helps with cost and TTFT, but unlike training, it does not *necessarily* translate to better experience for individual users in all contexts. Many optimizations at the accelerator, systems and model architectural level make tradeoffs between latency, throughput, context length and even model quality.
+最大化硬件利用率（MFU）仍然很重要，能降低成本并改善 TTFT；但不同于训练，它**不一定**在所有场景下都直接等价于“单个用户更好的体验”。很多优化（硬件/系统/模型结构层面）会在延迟、吞吐、上下文长度甚至模型质量之间做权衡。
 
-### A more granular view of the Transformer
+### 更细粒度地看 Transformer
 
-So far we've mostly treated a Transformer as a stack of feedforward blocks. While this is often reasonable from a FLOPs and memory standpoint, it's not sufficient to properly model inference.<d-footnote>One thing you'll notice throughout this section is that inference is much less forgiving than training. We typically have far fewer FLOPs, less opportunity for batching, and a much greater sensitivity to latency. KV caches dramatically complicate inference as well.</d-footnote> As we saw in [Part 4](../transformers), the major components of a Transformer forward pass are:
+到目前为止我们更多把 Transformer 当成一串前馈块。对 FLOPs 与内存做一阶估算时这常常够用，但对推理来说还不够精细。<d-footnote>你会发现推理比训练“娇气”得多：FLOPs 更少、更难 batch、对延迟更敏感；KV cache 也让推理复杂了很多。</d-footnote>如[第 4 部分](../transformers)所示，一个 Transformer 的前向主要由三类东西组成：
 
-1. **A bunch of linear operations**, including the MLP ($W_{in}$, $W_{out}$) and the attention QKV projections and output projections ($W_Q$, $W_K$, $W_V$, and $W_O$). These all involve reading parameters and a batch of activations from HBM, doing some FLOPs, and writing the result back to HBM.
-2. **Dot-product attention**. We need to read a batch of key-value projections and a batch of query activations from HBM, do a few inner products and some softmax operations, and write the attention result back to HBM.
-3. **Everything else**, including applying layer norms, activation functions, token sampling, updating KV caches, and positional embeddings. These do take some FLOPs, but are dominated by, or fused into, the above.
+1. **一堆线性算子**：包括 MLP（$W_{in}$、$W_{out}$），以及注意力的 QKV 投影与输出投影（$W_Q$、$W_K$、$W_V$、$W_O$）。它们都需要：从 HBM 读权重与一批激活、做 FLOPs、把结果写回 HBM。
+2. **点积注意力**：从 HBM 读一批 KV 投影与一批 Q 激活，做内积与 softmax，写回注意力输出。
+3. **其他杂项**：LayerNorm、激活函数、token 采样、更新 KV cache、位置编码等。它们也做 FLOPs，但通常被上面两类主导或被 fusion 进去了。
 
-For the next couple of sections, we're going to look at each of these in the context of prefill and generation and ask what is likely to bottleneck our performance. Within a single accelerator, are we compute-bound or memory-bound? We want to emphasize how different the answers will be for prefill versus generation.
+接下来几节我们会在 prefill 与 generation 的背景下分别看这些组件，并判断性能最可能被什么卡住。在单个加速器上，我们到底是算力受限还是带宽受限？你会看到：prefill 与 generation 的答案差别非常大。
 
-### Linear operations: what bottlenecks us?
+### 线性算子：我们被什么卡住？
 
-All our linear operations are conceptually the same, whether they live in the MLP block or attention. Their arithmetic intensity depends on the batch size. We did this math in [Section 1](../roofline) but it's worth repeating. Let's look at a single matrix multiply of a $\text{bf16[B, D]}$ batch by a $\text{bf16[D, F]}$ matrix. This could be the big MLP block ($W_\text{in}$ or $W_\text{out}$) or one of the smaller attention projections ($W_Q$, $W_K$, $W_V$, $W_O$). To do this matmul, we need to load both of these arrays from HBM into the MXU, do the multiplication, then write the result back to HBM. As before, we have:
+无论线性算子是在 MLP 还是在 attention 里，它们在抽象上都类似；差别主要来自 batch size 影响的算术强度。我们在[第 1 部分](../roofline)推过这套数学，但这里值得再复习一遍。看一个 matmul：$\text{bf16[B, D]}$ 的激活 batch 乘上 $\text{bf16[D, F]}$ 的权重矩阵。这可以是 MLP 的大矩阵（$W_\text{in}$ 或 $W_\text{out}$），也可以是注意力的较小投影矩阵（$W_Q$、$W_K$、$W_V$、$W_O$）。为了做这次 matmul，我们要把两份数组从 HBM 送进 MXU，做乘法，再把结果写回 HBM。和之前一样：
 
 $$T_\text{math} = \frac{\text{Computation FLOPs}}{\text{Accelerator FLOPs/s}} = \frac{2BDF}{\text{Accelerator FLOPs/s}}$$
 
 $$T_\text{comms} = \frac{\text{Communication Bytes}}{\text{Bandwidth Bytes/s}} = \frac{2BD + 2FD + 2BF}{\text{Bandwidth Bytes/s}}$$
 
-A TPU or GPU can overlap these by loading as it does the compute, so to be compute-bound, we need $$T_\text{math} \geq T_\text{comms}$$, or:
+TPU/GPU 通常可以边加载边计算，因此想算力受限，需要 $$T_\text{math} \geq T_\text{comms}$$，即：
 
 $$\frac{2BDF}{2BD + 2DF + 2BF} \geq \frac{\text{Accelerator FLOPs/s}}{\text{Bandwidth Bytes/s}} \underset{\text{TPU v5e}}{=} \frac{1.97E+14}{8.20E+11} = 240$$
 
-where the RHS is the arithmetic intensity of our hardware. Now let's assume $D$ and $F$ are very large compared to $B$ (usually our batches are at most 500 and $D$ and $F > 10k$), we can simplify the denominator by using the fact that $\small{2BD + 2DF + 2BF \approx 2DF}$ which gives us
+右边是硬件的算术强度。假设 $D$ 与 $F$ 远大于 $B$（通常 batch 最多几百，而 $D$、$F$ 常 >10k），我们可用 $2BD + 2DF + 2BF \approx 2DF$ 化简，得到：
 
 $$\begin{align*}
 \frac{2BDF}{2BD + 2DF + 2BF} \approx \frac{2BDF}{2DF} \geq \frac{\text{Accelerator FLOPs/s}}{\text{Bandwidth Bytes/s}} \\
 \underset{\text{TPU v5e}}{=} \frac{1.97E+14}{8.20E+11} \implies B \geq 240 = B_{\text{crit}}
 \end{align*}$$
 
-If we quantize our weights or use lower precision FLOPs for the matrix multiplication, this critical batch size can change. For instance, if we quantize our weights to int8 or fp8, $B_\text{crit}$ decreases by 2x. If we do our FLOPs in int8 or fp8, $B_\text{crit}$ increases by 2x. Thus if we let $\beta = \text{bits per param} / \text{bits per activation}$ and $\alpha_\text{hbm} = C / W_\text{hbm}$, our critical batch size is actually $B_\text{crit} = \beta \alpha_\text{hbm}$.
+如果我们把权重量化、或用更低精度做 matmul，这个临界 batch 会变化。例如：把权重量化到 int8 或 fp8，$B_\text{crit}$ 会减半；如果 FLOPs 也用 int8 或 fp8，$B_\text{crit}$ 会翻倍。令 $\beta=\text{bits per param}/\text{bits per activation}$，$\alpha_\text{hbm}=C/W_\text{hbm}$，则临界 batch size 为 $B_\text{crit}=\beta\alpha_\text{hbm}$。
 
-<p markdown=1 class="takeaway">**Takeaway:** Transformer matmuls are compute-bound *iff* the per-replica **token** batch size is greater than $B_\text{crit} = C / W_\text{hbm} \cdot (\text{bits per param} / \text{bits per activation}) = \beta \cdot \alpha_\text{hbm}$. For bf16 activations on TPU v5e, this is 240 tokens. For an H100, it is about 280 tokens.</p>
+<p markdown=1 class="takeaway">**要点：**Transformer 的 matmul 在每副本的 **token** batch size 大于 $B_\text{crit} = C/W_\text{hbm} \cdot (\text{bits per param} / \text{bits per activation}) = \beta \cdot \alpha_\text{hbm}$ 时才算力受限。对 TPU v5e 的 bf16 激活，这个值是 240 token；对 H100 大约是 280 token。</p>
 
-During training, we'll have a high intensity during all our matrix multiplications because we reuse the same weights over a very large batch. **That high arithmetic intensity carries over to prefill, since user prompts are typically hundreds if not thousands of tokens long.** As we saw before, the hardware arithmetic intensity of a TPUv5e is 240, so if a sequence longer than 240 tokens is fed into a dense model running on this hardware at bf16, we would expect to be compute-bound and all is well. Prompts shorter than this can technically be batched together to achieve higher utilization, but this is typically not necessary.
+训练时，由于同一份权重会被一个很大的 batch 反复复用，因此所有 matmul 的算术强度都很高。**这个高算术强度会延续到 prefill**，因为用户 prompt 往往有几百甚至上千 token。TPU v5e 的硬件算术强度是 240，因此如果一个长度超过 240 的序列在 bf16 下喂进稠密模型，我们大致会期待：线性算子都是算力受限，一切都很舒服。更短的 prompt 当然也可以通过把多个 prompt batch 在一起提高利用率，但通常没那么必要。
 
-<p markdown=1 class="takeaway">**Takeaway:** During prefill, all matrix multiplications are basically always compute-bound. Therefore, simply maximizing hardware utilization or MFU (Model FLOPs Utilization) is enough to maximize throughput-per-chip (cost) and latency (in the form of TTFT). Unless prompts are extremely short, batching at a per-prompt level only adds latency for small improvements in prefill throughput.</p>
+<p markdown=1 class="takeaway">**要点：**prefill 阶段，几乎所有矩阵乘法基本都算力受限。因此最大化硬件利用率（MFU）基本就等价于最大化吞吐/芯片（成本）以及降低 TTFT。除非 prompt 极短，否则“按 prompt 维度再去 batch”往往只会增加延迟，换来很小的 prefill 吞吐提升。</p>
 
-However, during generation, for each request, we can only do our forward passes one token at a time since there's a sequential dependency between steps! Thus we can only (easily) achieve good utilization by batching multiple requests together, parallelizing over the batch dimension. We'll talk about this more later, but actually batching many concurrent requests together without affecting latency is hard. For that reason, **it is much harder to saturate the hardware FLOPs with generation.**
+但 generation 不一样：对每条请求，我们只能一 token 一 token 地做前向，因为步骤之间存在严格的串行依赖。因此想提高利用率，通常只能把多条请求 batch 在一起，并行到 batch 维。我们后面会展开：在不显著伤害延迟的情况下把大量并发请求 batch 起来并不容易。于是 **generation 更难把硬件 FLOPs 喂满**。
 
-<p markdown=1 class="takeaway">**Takeaway:** During generation, the total token batch size must be greater than $B_{\text{crit}}$ to be compute-bound on the linear/feed-forward operations (240 for bf16 params on TPU v5e). Because generation happens serially, token-by-token, this requires us to batch multiple requests together, which is hard!</p>
+<p markdown=1 class="takeaway">**要点：**generation 阶段，线性/前馈部分要算力受限，token 总 batch size 必须超过 $B_{\text{crit}}$（TPU v5e bf16 参数下为 240）。但 generation 是逐 token 串行的，这要求我们同时服务很多并发请求做 batch，而这很难！</p>
 
-*It's worth noting just how large this is!* Generate batch size of 240 means 240 concurrent requests generating at once, and 240 separate KV caches for dense models. That means this is difficult to achieve in practice, except in some bulk inference settings. In contrast, pushing more than 240 tokens through during a prefill is pretty routine, though some care is necessary as sparsity increases.
+*你可以感受一下这个数字有多大：* generation 的 batch=240 意味着 240 条并发请求同时生成，并且每条请求都有自己的 KV cache（稠密模型）。这在实践中很难做到，除非是某些纯吞吐导向的批量推理场景。相比之下，prefill 推 240+ token 很常见；当然当模型更稀疏时也需要小心。
 
-**Note that this exact number will differ on the kind of quantization and hardware.** Accelerators often can supply more arithmetic in lower precision. For example, if we have int8 parameters but do our computation in bf16, the critical batch size drops to 120. With int8 activations and int8 params, it jumps back up to 240 since the TPUv5e can supply 400 TOPs/s of int8 x int8.
+**这个阈值会随量化与硬件而变。** 很多加速器在低精度下能提供更高算力。例如：权重 int8、计算 bf16 时，临界 batch 会降到 120；若激活 int8 且参数 int8，则又回到 240（因为 TPU v5e 的 int8×int8 峰值约 400 TOPs/s）。
 
-### What about attention?
+### 那注意力呢？
 
-Things get more complicated when we look at the dot-product attention operation, especially since we have to account for KV caches. Let's look at just one attention head with pure multi-headed attention. In a single Flash Attention fusion, we<d-footnote>We're simplifying a fair bit here by ignoring the non-matmul FLOPs in applying the softmax, masks etc. They should be overlapped with computation or HBM reads, but this can be non-trivial to do on certain TPU generations. While these details don't change the main message, which is that KV caches are usually memory bound, they are worth paying attention to.</d-footnote>:
+点积注意力会更复杂，尤其要把 KV cache 算进去。我们先看单个注意力 head、纯 MHA 的情况。在一次 Flash Attention fusion 里，我们（做了一些简化）<d-footnote>我们在这里略过了 softmax、mask 等非 matmul FLOPs。它们理论上应该能与计算或 HBM 读取重叠，但在某些 TPU 世代上实现并不容易。这些细节不改变主结论——KV cache 通常是带宽受限——但仍值得关注。</d-footnote>：
 
-1. Read the $Q$ activations of shape $\text{bf16[B, T, D]}$ from HBM.
-2. Read the $KV$ cache, which is a pair of $\text{bf16[B, S, D]}$ tensors from HBM.
-3. Perform $2BSTD$ FLOPs in the $$QK$$ matmul. With Flash Attention, we don't need to write the $\text{bf16[B, S, T]}$ attention matrix back into HBM.
-4. Perform $2BSTD$ in the attention $$AV$$ matmul.
-5. Write the resulting $\text{bf16[B, T, D]}$ tensor back into HBM.
+1. 从 HBM 读取 $Q$ 激活：$\text{bf16[B, T, D]}$。
+2. 从 HBM 读取 KV cache：两份 $\text{bf16[B, S, D]}$（K 与 V）。
+3. 做 $$QK$$ matmul：$2BSTD$ FLOPs。Flash Attention 不需要把 $\text{bf16[B, S, T]}$ 的注意力矩阵写回 HBM。
+4. 做 $$AV$$ matmul：再做 $2BSTD$ FLOPs。
+5. 把输出 $\text{bf16[B, T, D]}$ 写回 HBM。
 
-Putting it all together, we get:
+合起来可得：
 
 $$\text{Multiheaded Attention Arithmetic Intensity} = \frac{4BSTD}{4BSD + 4BTD} = \frac{ST}{S+T}$$
 
-For prefill, $S=T$ since we're doing self-attention, so this simplifies to $T^2 / 2T = T / 2$. This is great because it means **the arithmetic intensity of attention during prefill is $\Theta(T)$**. That means it's quite easy to be compute-bound for attention. As long as our sequence length is fairly large, we'll be fine!
+prefill 时是自注意力，因此 $S=T$，化简为 $T^2/2T=T/2$。这很好：**prefill 的注意力算术强度是 $\Theta(T)$**，因此只要序列足够长，就很容易算力受限。
 
-But since generation has a trivial sequence dim, and the $B$ and $D$ dims cancel, we can make the approximation:
+但 generation 时，序列维度很小，且 $B$ 与 $D$ 会抵消，我们可以近似：
 
 $$S \gg T = 1 \implies \frac{ST}{S+T} \approx 1$$
 
-This is bad, since it means we cannot do anything to improve the arithmetic intensity of attention during generation. We're doing a tiny amount of FLOPs while loading a massive KV cache. **So we're basically always memory bandwidth-bound during attention!**
+这就很糟：generation 的注意力算术强度几乎没法提升。我们做很少 FLOPs，却要加载很大的 KV cache。**因此注意力基本总是内存带宽受限！**
 
-<p markdown=1 class="takeaway">**Takeaway:** during prefill, attention is usually compute bound for any reasonable sequence length (roughly $\gt 480$ tokens) while during generation our arithmetic intensity is low and constant, so we are always memory bandwidth-bound.</p>
+<p markdown=1 class="takeaway">**要点：**prefill 阶段，只要序列长度还算合理（大致 $\gt 480$ token），注意力通常算力受限；generation 阶段算术强度很低且近似常数，因此几乎总是内存带宽受限。</p>
 
-*Why is this, conceptually?* Mainly, we're compute-bound in linear portions of the model because the parameters (the memory bandwidth-heavy components) are reused for many batch items. However, every batch item has its own KV cache, so a bigger batch size means more KV caches. We will almost *always* be memory bound here unless the architecture is adjusted aggressively.
+*直觉上为什么？* 线性部分容易算力受限，是因为参数（带宽大户）会被一个 batch 反复复用；但 KV cache 是“一条请求一份”，batch 越大就意味着 KV cache 越多。除非做很激进的结构改动，我们在这里几乎总是内存受限。
 
-This also means you will get diminishing returns on throughput from increasing batch size once params memory becomes comparable to KV cache memory. The degree to which the diminishing returns hurt you depends on the ratio of parameter to KV cache bytes for a single sequence, i.e. roughly the ratio $2DF / SHK$. Since $HK\approx D$, this roughly depends on the ratio of $F$ to $S$, the sequence length. This also depends on architectural modifications that make the KV cache smaller (we'll say more in a moment).
+这也意味着：当参数内存开始接近 KV cache 内存时，batch 再变大对吞吐会出现明显的边际收益递减。递减的程度取决于“单序列的参数字节数”和“KV cache 字节数”的比值，大约是 $2DF/SHK$。又因为 $HK\approx D$，所以它大致取决于 $F$ 与 $S$（序列长度）的比值，同时也会受到“让 KV cache 变小”的结构改动影响（马上就讲）。
 
-### Theoretical estimates for LLM latency and throughput
+### LLM 延迟与吞吐的理论估算
 
-From this math, we can get pretty good bounds on the step time we should aim for when optimizing. **(Note: if there is one thing we want the reader to take away from this entire chapter, it's the following).** For small batch sizes during generation (which is common), we can lower-bound our per-step latency by assuming we're memory bandwidth bound in both the attention and MLP blocks:
+基于上面的数学，我们可以给优化目标一个相当不错的上下界。**（如果整章你只想带走一个东西，那就是下面这条。）** generation 时，常见的是小 batch size。此时我们可以把“每 step 延迟”的下界写成：注意力与 MLP 都是内存带宽受限：
 
 $$\begin{equation*}
 \text{Theoretical Min Step Time} = \frac{\text{Batch Size} \times \text{KV Cache Size} + \text{Parameter Size}}{\text{Total Memory Bandwidth}}
 \end{equation*}$$
 
-Similarly, for throughput:
+对应的吞吐上界（tokens/s）：
 
 $$\begin{equation*}
 \text{Theoretical Max Tokens/s} = \frac{\text{Batch Size} \times \text{Total Memory Bandwidth}}{\text{Batch Size} \times \text{KV Cache Size} + \text{Parameter Size}}
 \end{equation*}$$
 
-Eventually, as our batch size grows, FLOPs begin to dominate parameter loading, so in practice we have the more general equation:
+当 batch 变大时，MLP 的参数加载最终会被 FLOPs 主导，因此更一般的表达是：
 
 $$\begin{align}
-\tiny \text{Theoretical Step Time (General)} = \underbrace{\frac{\text{Batch Size} \times \text{KV Cache Size}}{\tiny \text{Total Memory Bandwidth}}}_{\text{Attention (always bandwidth-bound)}} + \underbrace{\max\left(\frac{2 \times \text{Batch Size} \times \text{Parameter Count}}{\text{Total FLOPs/s}}, \frac{\text{Parameter Size}}{\text{Total Memory Bandwidth}}\right)}_{\tiny \text{MLP (can be compute-bound)}}
+\tiny \text{Theoretical Step Time (General)} = \underbrace{\frac{\text{Batch Size} \times \text{KV Cache Size}}{\tiny \text{Total Memory Bandwidth}}}_{\text{Attention（总是带宽受限）}} + \underbrace{\max\left(\frac{2 \times \text{Batch Size} \times \text{Parameter Count}}{\text{Total FLOPs/s}}, \frac{\text{Parameter Size}}{\text{Total Memory Bandwidth}}\right)}_{\tiny \text{MLP（可能算力受限）}}
 \end{align}$$
 
-where the attention component (left) is never compute-bound, and thus doesn't need a FLOPs roofline. These are fairly useful for back-of-the-envelope calculations, e.g.
+注意力这一项（左边）永远不会算力受限，因此不需要 FLOPs 屋顶线。这些式子很适合做手算级估算，比如：
 
-<b markdown=1 style="color: #57cf57;">Pop Quiz:</b> Assume we want to take a generate step with a batch size of 4 tokens from a 30B parameter dense model on TPU v5e 4x4 slice in int8 with bf16 FLOPs, 8192 context and 100 kB / token KV caches. What is a reasonable lower bound on the latency of this operation? What if we wanted to sample a batch of 256 tokens?
+<b markdown=1 style="color: #57cf57;">小测验：</b> 假设我们要在 TPU v5e 4x4 slice 上，从一个 30B 参数的稠密模型中做一次 generation step，batch size 为 4 token；权重 int8、FLOPs bf16；上下文 8192；KV cache 为 100kB/token。这个操作的合理延迟下界是多少？如果 batch size 是 256 token 呢？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** in int8, our parameters will use 30e9 bytes and with the given specs our KV caches will use `100e3 * 8192 = 819MB` each. We have 16 chips, each with `8.1e11` bytes/s of bandwidth and `1.97e14` bf16 FLOPs/s. From the above equations, since we have a small batch size, we expect our step time to be at least `(4 * 819e6 + 30e9) / (16 * 8.1e11) = 2.5 ms`. At 256 tokens, we'll be well into the compute-bound regime for our MLP blocks, so we have a step time of roughly `(256 * 819e6) / (16 * 8.1e11) + (2 * 256 * 30e9) / (16 * 1.97e14) = 21ms`.
-
-{% enddetails %}
-
-As you can see, there's a clear tradeoff between throughput and latency here. Small batches are fast but don't utilize the hardware well. Big batches are slow but efficient. Here's the latency-throughput Pareto frontier calculated for some older PaLM models (from the [ESTI paper](https://arxiv.org/pdf/2211.05102)<d-cite key="esti"></d-cite>):
-
-{% include figure.liquid path="assets/img/latency-cost.png" class="img-fluid" caption="<b>Figure:</b> Pareto frontier of cost (read: throughput) versus latency for several PaLM models. Note how chip count (C) and batch size (B) moves you along the Pareto frontier, with the exception of the green dot (C:32 B:16 for PaLM 540B) where the available memory prevented the setup from supporting a good batch size and caused throughput to suffer. Note how throughput generally tends to flatten around after the batch size 240. int8 weights offers a better latency-throughput pareto optimal, but not a better max throughput." %}
-
-Not only do we trade off latency and throughput with batch size as knob, we may also prefer a larger topology to a smaller one so we can fit larger batches if we find ourselves limited by HBM. The [next section](../applied-inference) explores this in more detail.
-
-<p markdown=1 class="takeaway">**Takeaway:** if you care about generation throughput, use the largest per-chip batch size possible. Any per-chip batch size above the TPU arithmetic intensity ($B_\text{crit}$, usually 120 or 240) will maximize throughput. You may need to increase your topology to achieve this. Smaller batch sizes will allow you to improve latency at the cost of throughput.</p>
-
-{% details There are some caveats to this from a hardware standpoint. Click here for some nits. %}
-
-This is all quite theoretical. In practice we often don't quite see a sharp roofline for a few reasons:
-
-* Our assumption that HBM reads will be perfectly overlapped with FLOPs is not realistic, since our compiler (XLA) is fallible.
-* For sharded models, XLA also often fails to efficiently overlap the ICI communication of our model-sharded matrix multiples with the FLOPs themselves, so we often start taking a latency hit on linears over $$\text{BS}=32$$.
-* Batch sizes larger than the theoretical roofline will still see some improvement in throughput because of imperfect overlapping, but this is a good heuristic.
+**答案：** int8 参数大小为 30e9 字节；KV cache 为 `100e3 * 8192 = 819MB`（每条请求）。有 16 颗芯片，每颗带宽 `8.1e11` bytes/s、bf16 算力 `1.97e14` FLOPs/s。按上面公式：小 batch 时 step time 下界约为 `(4 * 819e6 + 30e9) / (16 * 8.1e11) = 2.5 ms`。当 batch=256 时，MLP 进入算力受限区间，因此 step time 约为 `(256 * 819e6) / (16 * 8.1e11) + (2 * 256 * 30e9) / (16 * 1.97e14) = 21ms`。
 
 {% enddetails %}
 
-### What about memory?
+可以看到吞吐与延迟之间存在明显 tradeoff：小 batch 快但硬件利用率低；大 batch 慢但更省钱。下面是一些老 PaLM 模型在不同 batch size/topology 下的延迟-吞吐 Pareto 前沿（来自 [ESTI 论文](https://arxiv.org/pdf/2211.05102)<d-cite key="esti"></d-cite>）：
 
-We've spent some time looking at bandwidth and FLOPs, but not at memory. The memory picture looks a lot different at inference time, thanks to our new data structure, the KV cache. For this section, let's pick a real model (LLaMA 2-13B) to demonstrate how different things look:
+{% include figure.liquid path="assets/img/latency-cost.png" class="img-fluid" caption="<b>图：</b> 多个 PaLM 模型的吞吐（可理解为成本）与延迟的 Pareto 前沿。芯片数（C）与 batch size（B）会让你沿着前沿移动；但绿色点（PaLM 540B：C=32、B=16）是个例外：可用内存限制导致无法支撑更好的 batch size，从而吞吐变差。注意吞吐通常在 batch 240 左右开始趋于平缓。int8 权重能提供更好的“延迟-吞吐折中”，但不一定提升最大吞吐。" %}
+
+除了把 batch size 当作调节旋钮，我们有时也会更偏向“更大的拓扑”而不是更小的：当 HBM 限制让我们无法支撑理想 batch 时，更大拓扑能提供更多总 HBM，从而装下更大 batch。下一节（[第 8 部分](../applied-inference)）会更具体地展开。
+
+<p markdown=1 class="takeaway">**要点：**如果你关心 generation 吞吐，就尽量用尽可能大的 per-chip batch。只要 per-chip batch 超过 TPU 的算术强度阈值（$B_\text{crit}$，通常 120 或 240），吞吐就接近最大值；你可能需要增大拓扑来支撑这个 batch。更小 batch 会换来更低延迟，但吞吐会下降。</p>
+
+{% details 从硬件角度还有一些“碎碎念”，点这里。 %}
+
+上面这些非常理论化。实践里我们往往看不到那么“尖锐”的屋顶线，主要原因包括：
+
+* 假设 HBM 读取能与 FLOPs 完美重叠并不现实：编译器（XLA）会翻车。
+* 对分片模型，XLA 也经常无法高效把“模型分片的 matmul 的 ICI 通信”与 FLOPs 重叠，于是线性算子在 $$\text{BS}=32$$ 左右就开始出现显著的延迟损失。
+* 即便 batch size 已超过理论屋顶线，吞吐仍可能继续有一些提升（因为重叠并不完美）；但把理论屋顶线当作启发式仍很有用。
+
+{% enddetails %}
+
+### 内存又怎样？
+
+我们已经看了带宽与 FLOPs，但还没系统看内存。推理的内存图景与训练很不同，关键就在于 KV cache。我们用一个真实模型（LLaMA 2-13B）来算账：
 
 | hyperparam         | value  |
 | ------------------ | ------ |
@@ -263,33 +264,33 @@ We've spent some time looking at bandwidth and FLOPs, but not at memory. The mem
 | H (qkv_dim)        | 128    |
 | V (num_embeddings) | 32,000 |
 
-What's using memory during inference? Well, obviously, our parameters. Counting those, we have:
+推理时什么在吃内存？首先当然是参数。参数量拆开算：
 
-| param            | formula                                                                                                          | size (in bytes)                                                |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| FFW params       | d_model<sup>2</sup> x ffw_multiplier x 3 (for SwiGLU gate, up, and down projections) x n_layers                                  | 5,120 x 5,120 x 2.7 x 3 x 40 = **8.5e9**                       |
-| Vocab params     | 2 (input and output embeddings) x n_embeddings x d_model                                                         | 2 x 32,000 x 5,120 = **0.3e9**                                 |
-| Attention params | [2 (*q and output*) x d_model x n_heads x d_qkv + 2 (*for k and v*) x d_model x n\_kv\_heads x d_qkv] x n_layers | (2 x 5,120 x 40 x 128 + 2 x 5,120 x 40 x 128) x 40 = **4.2e9** |
+| param            | formula                                                                                                                            | size (in bytes)                                                |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| FFW params       | d_model<sup>2</sup> x ffw_multiplier x 3（SwiGLU 的 gate/up/down）x n_layers                                                      | 5,120 x 5,120 x 2.7 x 3 x 40 = **8.5e9**                       |
+| Vocab params     | 2（输入/输出 embedding）x n_embeddings x d_model                                                                                   | 2 x 32,000 x 5,120 = **0.3e9**                                 |
+| Attention params | [2（q 与输出）x d_model x n_heads x d_qkv + 2（k 与 v）x d_model x n_kv_heads x d_qkv] x n_layers                                | (2 x 5,120 x 40 x 128 + 2 x 5,120 x 40 x 128) x 40 = **4.2e9** |
 
-Adding these parameters up, we get 8.5e9 + 4.2e9 + 0.3e9 = **13e9 total parameters**, just as expected. As we saw in the previous sections, during training we might store our parameters in bfloat16 with an optimizer state in float32. That may use around 100GB of memory. That pales in comparison to our gradient checkpoints, which can use several TBs.
+合计 8.5e9 + 4.2e9 + 0.3e9 = **13e9 参数**，符合预期。训练时我们可能把参数存 bf16、优化器状态存 fp32，内存大约 100GB；但相比 TB 级的 activation checkpoint，这就小多了。
 
-**How is inference different?** During inference, we store one copy of our parameters, let's say in bfloat16. That uses 26GB — and in practice we can often do much better than this with quantization. There's no optimizer state or gradients to keep track of. Because we don't checkpoint (keep activations around for the backwards pass), our activation footprint is negligible for both prefill<d-footnote>Particularly thanks to Flash Attention, which avoids materializing our attention matrix</d-footnote> and generate. If we prefill 8k tokens, a single activation only uses around `8,192 x 5,120 x 2 bytes = 80MB` of memory. Longer prefills can be broken down into many smaller forward passes, so it's not a problem for longer contexts either. Generation uses even fewer tokens than that, so activations are negligible.
+**推理有什么不同？** 推理时我们只需要存一份参数（例如 bf16），这只要 26GB；而且量化后往往还可以更小。没有优化器状态，也没有梯度。由于不需要为反向保留激活，我们的激活占用对 prefill 与 generation 都很小。prefill 8k token 时，一份激活大约是 `8,192 x 5,120 x 2 bytes = 80MB`。更长上下文也可以拆成多次小前向，因此不成问题；generation token 更少，激活更可忽略。<d-footnote>尤其是 Flash Attention 避免物化注意力矩阵。</d-footnote>
 
-**The main difference is the KV cache**. These are the keys and value projections for all past tokens, bounded in size only by the maximum allowed sequence length. The total size for $$T$$ tokens is
+**真正的不同是 KV cache。** 它存的是历史 token 的 key/value 投影，大小只受最大上下文长度限制。对 $$T$$ 个 token，总大小为：
 
 $$\text{KV cache size} = 2 \cdot \text{bytes per float} \cdot H \cdot K \cdot L \cdot T$$
 
-where $$H$$ is the dimension of each head, $$K$$ is the number of KV heads, $$L$$ is the number of layers, and the 2 comes from storing both the keys and values.
+其中 $$H$$ 是 head 维度，$$K$$ 是 KV head 数，$$L$$ 是层数，2 表示 K 与 V 两份。
 
-**This can get big very quickly**, even with modest batch size and context lengths. For LLaMA-13B, a KV cache for a single 8192 sequence at bf16 is
+**它会膨胀得非常快**，即便 batch 与上下文都不算夸张。对 LLaMA-13B：单条 8192 token 的 KV cache（bf16）是：
 
 $$8192\ (T) \times 40\ (K) \times 128\ (H) \times 40\ (L) \times 2\ (\text{bytes}) \times 2 = 6.7 \text{GB}$$
 
-**Just 4 of these exceed the memory usage of our parameters!** To be clear, LLaMA 2 was not optimized for KV cache size at longer contexts (it isn't always this bad, since usually $K$ is much smaller, as in LLaMA-3), but this is still illustrative. We cannot neglect these in memory or latency estimates.
+**只要 4 条请求的 KV cache 就能超过参数内存！** 说明一下：LLaMA 2 并没有针对长上下文的 KV cache 做优化（不一定总这么糟，像 LLaMA-3 通常 $K$ 更小），但这个例子很有代表性：KV cache 绝对不能在内存/延迟估算里忽略。
 
-### Modeling throughput and latency for LLaMA 2-13B
+### 用 LLaMA 2-13B 做个延迟/吞吐算账
 
-Let's see what happens if we try to perform generation perfectly efficiently at different batch sizes on 8xTPU v5es, up to the critical batch size (240) derived earlier for maximum theoretical throughput.
+假设我们在 8 张 TPU v5e 上做 generation，并且“理想地”高效实现，在不同 batch size 下会怎样？我们把 batch size 一直算到前面线性算子推导出的临界 batch（240），对应最大理论吞吐。
 
 | Batch Size                        |      1 |      8 |     16 |     32 |     64 |    240 |
 | :-------------------------------- | -----: | -----: | -----: | -----: | -----: | -----: |
@@ -298,11 +299,11 @@ Let's see what happens if we try to perform generation perfectly efficiently at 
 | Theoretical Step Time (ms)        |   4.98 |  12.13 |  20.30 |  36.65 |  69.33 | 249.09 |
 | Theoretical Throughput (tokens/s) | 200.61 | 659.30 | 787.99 | 873.21 | 923.13 | 963.53 |
 
-8x TPU v5es gives us 128GiB of HBM, 6.5TiB/s of HBM bandwidth (0.82TiB/s each) and 1600TF/s of compute.
+8 张 TPU v5e 合计有 128GiB HBM、6.5TiB/s HBM 带宽（每张 0.82TiB/s）以及 1600TF/s 计算。
 
-For this model, increasing the batch size does give us better throughput, but we suffer rapidly diminishing returns. We OOM beyond batch size 16, and need an order of magnitude more memory to go near 240. A bigger topology can improve the latency, but we've hit a wall on the per chip throughput.
+对这个模型而言，增大 batch size 确实能提高吞吐，但边际收益递减得很快。batch>16 就会 OOM；想接近 240 需要多一个数量级的内存。更大的拓扑可以改善延迟，但单芯片吞吐我们已经撞墙了。
 
-Let's say we keep the total number of params the same, but magically make the KV cache 5x smaller (say, with 1:5 [GMQA](#tricks-for-improving-generation-throughput-and-latency), which means we have 8 KV heads shared over the 40 Q heads — see next section for more details).
+现在假设参数量不变，但我们“魔法般”把 KV cache 缩小 5 倍（例如用 1:5 的 [GMQA](#tricks-for-improving-generation-throughput-and-latency)，也就是 40 个 Q head 共用 8 个 KV head——下一节会解释）：
 
 | Batch Size                        |      1 |        8 |       16 |       32 |       64 |      240 |
 | :-------------------------------- | -----: | -------: | -------: | -------: | -------: | -------: |
@@ -311,92 +312,92 @@ Let's say we keep the total number of params the same, but magically make the KV
 | Theoretical Step Time (ms)        |   4.17 |     5.60 |     7.23 |    10.50 |    17.04 |    52.99 |
 | Theoretical Throughput (tokens/s) | 239.94 | 1,429.19 | 2,212.48 | 3,047.62 | 3,756.62 | 4,529.34 |
 
-With a smaller KV cache, we still have diminishing returns, but the theoretical throughput per chip continues to scale up to batch size 240. We can fit a much bigger batch of 64, and latency is also consistently better at all batch sizes. The latency, maximum throughput, and maximum batch size all improve dramatically! In fact, later LLaMA generations used this exact optimization — LLaMA-3 8B has 32 query heads and 8 KV heads ([source](https://huggingface.co/MaziyarPanahi/Llama-3-13B-Instruct-v0.1/blob/dfdeb40bdb2c149dfa399ea2be0d56eb120f0831/config.json)).
+KV cache 变小后，吞吐依然会递减，但理论吞吐/芯片可以持续提升到 batch=240。我们能塞下更大的 batch（比如 64），并且所有 batch 下的延迟都更好。延迟、最大吞吐、最大 batch size 都显著改善！事实上后续 LLaMA 世代确实用了类似优化：LLaMA-3 8B 有 32 个 query head、8 个 KV head（[来源](https://huggingface.co/MaziyarPanahi/Llama-3-13B-Instruct-v0.1/blob/dfdeb40bdb2c149dfa399ea2be0d56eb120f0831/config.json)）。
 
-<p markdown=1 class="takeaway">**Takeaway:** In addition to params, the size of KV cache has a lot of bearing over the ultimate inference performance of the model. We want to keep it under control with a combination of architectural decisions and runtime optimizations.</p>
+<p markdown=1 class="takeaway">**要点：**除了参数之外，KV cache 的大小也深刻影响模型最终的推理性能。我们需要用结构设计 + runtime 优化把它控制住。</p>
 
-## Tricks for Improving Generation Throughput and Latency
+## 提升生成吞吐与延迟的技巧 {#tricks-for-improving-generation-throughput-and-latency}
 
-Since the original [Attention is All You Need paper](https://arxiv.org/abs/1706.03762), many techniques have been developed to make the model more efficient, often targeting the KV cache specifically. Generally speaking, a smaller KV cache makes it easier to increase batch size and context length of the generation step without hurting latency, and makes life easier for the systems surrounding the Transformer (like request caching). Ignoring effects on quality, we may see:
+从 [Attention is All You Need](https://arxiv.org/abs/1706.03762) 起，围绕推理效率（特别是 KV cache）已经发展出了很多技巧。一般来说：KV cache 越小，generation 越容易在不伤延迟的前提下提升 batch size 与上下文长度，同时也会让系统侧（比如请求缓存）更轻松。忽略质量影响，我们常见到：
 
-**Grouped multi-query attention (aka GMQA, GQA):** We can reduce the number of KV heads, and share them with many Q heads in the attention mechanism. In the extreme case, it is possible to share a single KV head across all Q heads.  This reduces the KV cache by a factor of the Q:KV ratio over pure MHA, and it has been observed that the performance of models is relatively insensitive to this change.
+**Grouped multi-query attention（GMQA / GQA）：** 减少 KV head 数，让多个 Q head 共享 KV head；极端情况下，所有 Q head 共享一个 KV head。这会按 Q:KV 比例把 KV cache 缩小，相对纯 MHA 代价巨大；并且实证上模型性能对这个变化往往不太敏感。
 
 {% include figure.liquid path="assets/img/gmqa.png" class="img-fluid" %}
 
-This also effectively increases the arithmetic intensity of the attention computation (see Question 4 in [Section 4](../transformers)).
+这也会有效提高注意力计算的算术强度（见[第 4 部分](../transformers)问题 4）。
 
-**Mixing in some local attention layers:** Local attention caps the context to a small to moderately sized max length. At training time and prefill time, this involves masking the attention matrix to a diagonal strip instead of a triangle. This effectively caps the size of the max length of the KV cache for the local layers. By mixing in some local layers into the model with some global layers, the KV cache is greatly reduced in size at contexts longer than the local window.
+**混入一些局部注意力层（local attention）：** 局部注意力把上下文窗口限制在一个较小范围。训练与 prefill 时，这相当于把注意力矩阵 mask 成对角带状（而不是三角形）。于是局部层的 KV cache 最大长度被上限限制；把一些 local 层与 global 层交错，长上下文下 KV cache 的总大小会显著降低。
 
-**Sharing KVs across layers:** The model can learn to share the same KV caches across layers in some pattern. Whilst this does reduce the KV cache size, and provide benefits in increasing batch size, caching, offline storage, etc., shared KV caches may need to be read from HBM multiple times, *so it does not necessarily improve the step time.*
+**跨层共享 KV：** 模型可以学会在某种模式下跨层复用同一份 KV cache。虽然这确实能减小 KV cache 总量、提升 batch/caching/offline storage 等，但共享 KV cache 往往会导致同一份 KV 需要被多次从 HBM 读取，*因此它不一定能缩短 step time*。
 
 {% include figure.liquid path="assets/img/kv-sharing.png" class="img-fluid" caption="
- <b>Left:</b> Multiple layers of pure global attention. <b>Right:</b> An example of some global/local interleaving pattern with sharing with adjacent layers. Source: <a href=\"https://research.character.ai/optimizing-inference/?ref=blog.character.ai\">Character.ai blog</a>."%}
+ <b>左：</b>多层纯 global attention。<b>右：</b>一个 global/local 交错并与相邻层共享 KV 的例子。来源：<a href=\"https://research.character.ai/optimizing-inference/?ref=blog.character.ai\">Character.ai 博客</a>。" %}
 
-**Quantization:** Inference is usually less sensitive to the precision of parameters and KVs. By quantizing the parameters and KV cache (e.g. to int8, int4, `fp8` etc.), we can save on memory bandwidth on both, decrease the batch size required to reach the compute roofline and save memory to run at bigger batch sizes. Quantization has the added advantage that even if the model was not trained with quantization it can often be applied post training.
+**量化（quantization）：** 推理通常对参数与 KV 的精度不那么敏感。把参数与 KV cache 量化到 int8/int4/fp8 等，可以同时节省两者的带宽、降低达到算力屋顶线所需的 batch size，并释放内存以支撑更大 batch。并且很多情况下即使训练没做量化，推理也可以 post-training 直接量化。
 
-**Using ragged HBM reads and Paged Attention:** We allocated 8k of context for each KV cache in the calculations above but it is often not necessary to read the entire KV cache from memory — requests have a wide range of length distributions and don't use the max context of the model, so we can often implement kernels (e.g. Flash Attention variants) that only read the non-padding part of the KV cache.
+**Ragged HBM 读取与 Paged Attention：** 上面算账时我们给每条请求都分配了 8k 上下文，但真实请求长度分布非常不均匀，并不总用满最大上下文。因此我们可以用 kernel（例如 Flash Attention 变体）只读取 KV cache 里“非 padding”的部分。
 
-Paged Attention<d-cite key="paged"></d-cite> is a refinement upon this that stores KV caches in OS-style page tables and mostly avoids padding the KV caches altogether. This adds a lot of complexity but means every batch only uses as much memory as it needs. This is a runtime optimization, so again it is indifferent to architecture.
+Paged Attention<d-cite key="paged"></d-cite> 则更进一步：用类似操作系统页表的方式存 KV cache，尽量避免 padding。这会增加很多复杂度，但能让每个 batch 只占它真正需要的内存。它是 runtime 优化，与模型结构无关。
 
-{% include figure.liquid path="assets/img/paged-attention.png" class="img-fluid img-small" caption="<b>Figure:</b> during generation, a single token (\"forth\") attends to multiple KV cache blocks/pages. By paging the KV cache, we avoid loading or storing more memory than we need to. Taken from the <a href=\"https://arxiv.org/pdf/2309.06180\">PagedAttention paper</a>." %}
+{% include figure.liquid path="assets/img/paged-attention.png" class="img-fluid img-small" caption="<b>图：</b> generation 时，一个 token（\"forth\"）会 attend 到多个 KV cache 的 block/page。通过 paging，我们避免加载或存储超过需要的内存。摘自 <a href=\"https://arxiv.org/pdf/2309.06180\">PagedAttention 论文</a>。" %}
 
-<p markdown=1 class="takeaway">**Big Picture:** All told, these KV cache optimizations can reduce KV cache sizes by over an order of magnitude compared to a standard MHA Transformer. This can lead to an order-of-magnitude improvement in the overall cost of the Transformer.</p>
+<p markdown=1 class="takeaway">**大图景：**综合来看，这些 KV cache 优化可以把 KV cache 大小相比标准 MHA Transformer 缩小一个数量级以上，从而把整体推理成本降低一个数量级。</p>
 
-## Distributing Inference Over Multiple Accelerators
+## 把推理拆到多个加速器上
 
-So far we've handwaved how we're scaling beyond a single chip. Following [Section 5](../training), let's explore the different strategies available to us and their tradeoffs. As always, we will look at prefill and generation separately.
+到目前为止我们一直在“单芯片/单 slice”里手算，并且把“怎么扩到多芯片”当成理所当然。接下来沿着[第 5 部分](../training)的思路，系统看一下可用的推理扩展策略与权衡。和前面一样，我们要分别讨论 prefill 与 generation。
 
-### Prefill
+### Prefill（预填充）
 
-From a roofline standpoint, **prefill is almost identical to training** and almost all the same techniques and tradeoffs apply — model (Megatron) parallelism, sequence sharding (for sufficiently long context), pipelining, even FSDP are all viable! You just have to keep the KVs kicking around so you can do generation later. As in training, increasing the number of chips gives us access to more FLOPs/s (for potentially lower TTFT), but adds communication overhead (potentially reducing throughput per chip).
+从屋顶线角度看，**prefill 与训练几乎一样**：几乎所有相同技术与 tradeoff 都适用——Megatron 模型并行、足够长上下文下的 sequence 分片、流水线，甚至 FSDP 都可以！你只要把 KV 结果保留下来，供后续 generation 使用即可。与训练一样：增加芯片数带来更多 FLOPs/s（可降低 TTFT），但也引入通信开销（可能降低每芯片吞吐）。
 
-**The general rule for sharding prefill:** here's a general set of rules for prefill. We'll assume we're doing prefill on a single sequence only (no batch dimension):
+**prefill 的一般分片规则：**这里给一套通用规则。为了简单起见，假设我们只对单条序列做 prefill（没有 batch 维）：
 
-1. *Model sharding:* We typically do some amount of model parallelism first, up to the point we become ICI-bound. As we saw in [Section 5](../training), this is around $F / 2200$ for 1 axis (usually around 4-8 way sharding).
-2. *Sequence parallelism:* Beyond this, we do sequence parallelism (like data parallelism but sharding across the sequence dimension). While sequence parallelism introduces some extra communication in attention, it is typically fairly small at longer contexts. As with training, we can overlap the communication and computation (using collective matmuls for Megatron and ring attention respectively).
+1. *模型分片（model sharding）：* 通常先做一定程度的模型并行，直到接近 ICI 受限。按[第 5 部分](../training)的结论：单轴大约在 $F/2200$ 左右（通常 4～8 路分片）。
+2. *序列并行（sequence parallelism）：* 再往上，就沿序列维做并行（类似数据并行，只是 shard 在序列维上）。虽然它会在 attention 里引入一些额外通信，但在长上下文下通常不算大。和训练一样，我们可以重叠通信与计算（Megatron 用 collective matmul，attention 用 ring attention）。
 
-<p markdown=1 class="takeaway">**Takeaway:** during prefill, almost any sharding that can work during training can work fine. Do model parallelism up to the ICI bound, then do sequence parallelism.</p>
+<p markdown=1 class="takeaway">**要点：**prefill 阶段，训练里能用的分片基本都能用：先做模型并行直到 ICI 受限，再做序列并行。</p>
 
-### Generation
+### Generation（生成）
 
-Generation is a more complicated beast than prefill. For one thing, it is harder to get a large batch size because we need to batch many requests together. Latency targets are lower. Together, these mean we are typically more memory-bound and more sensitive to communication overhead, which restrict our sharding strategies:
+generation 比 prefill 麻烦得多：更难攒大 batch（要把很多请求 batch 在一起），延迟目标更严苛。于是我们通常更带宽受限，也更怕通信开销，这会强烈限制可用的分片策略：
 
-1. **FSDP is impossible:** since we are memory-bound in loading our parameters and KV caches from HBM to the MXU, we do not want to move them via ICI which is orders of magnitudes slower than HBM. *We want to move activations rather than weights.* This means methods similar to FSDP are usually completely unviable for generation.<d-footnote>Accidentally leaving it on after training is an easy and common way to have order of magnitude regressions</d-footnote>
+1. **FSDP 基本不可行：** generation 时我们常常受限于“从 HBM 把参数与 KV cache 喂进 MXU”。ICI 比 HBM 慢几个数量级，所以我们绝不想把参数/KV 再搬一遍。*我们希望搬的是激活，而不是权重。* 因此类似 FSDP 的做法在 generation 中通常完全不可用。<d-footnote>训练后忘了关掉 FSDP，是一个非常常见且“能把性能打掉一个数量级”的坑。</d-footnote>
 
-2. **There is no reason to do data parallelism:** pure data parallelism is unhelpful because it replicates our parameters and doesn't help us load parameters faster. You're better off spinning up multiple copies of the model instead.<d-footnote>By this we mean, spin up multiple servers with copies of the model at a smaller batch size. Data parallelism at the model level is strictly worse.</d-footnote>
+2. **没必要做数据并行：** 纯数据并行会复制参数，但并不能让你更快加载参数；反而不如直接多开几份模型副本。<d-footnote>意思是：用多个 server 复制模型，每个用更小 batch。模型级的数据并行严格更差。</d-footnote>
 
-3. **No sequence = no sequence sharding.** Good luck sequence sharding.
+3. **没有序列就没有序列分片：** good luck sequence sharding。
 
-_This mostly leaves us with variants of model sharding for dense model generation_. As with prefill, the simplest thing we can do is simple model parallelism (with activations fully replicated, weights fully sharded over hidden dimension for the MLP) up to 4-8 ways when we become ICI bound. However, since we are often memory bandwidth bound, we can actually go beyond this limit to improve latency!
+因此，_稠密模型的 generation 基本只剩“各种模型分片的变体”_。和 prefill 一样，最简单的是：做基础模型并行（激活全复制，MLP 权重沿 hidden 维完全分片），直到 4～8 路左右出现 ICI 瓶颈。但 generation 往往是带宽受限，因此我们实际上可以超过这个界限来改善延迟——而吞吐损失并不大！
 
-**Note on ICI bounds for generation:** during training we want to be compute-bound, so our rooflines look at when our ICI comms take longer than our FLOPs. However, during generation, if we're memory bandwidth bound by parameter loading, we can increase model sharding beyond this point and improve latency at a minimal throughput cost (in terms of tokens/sec/chip). More model sharding gives us more HBM to load our weights over, and our FLOPs don't matter.<d-footnote>In the sense that FLOPs time isn't bottlenecking us, so the thing we need to worry about is ICI time exceeding parameter loading time.</d-footnote> Let's look at how much model parallelism we can do before it becomes the bottleneck.
+**关于 generation 的 ICI 上界：** 训练时我们追求算力受限，因此“ICI 上界”通常指 ICI 通信时间超过 FLOPs 时间；但 generation 时如果瓶颈在“HBM 加载参数”，我们可以把模型分得更细，增大并行度而降低延迟（吞吐损失不大，按 tokens/sec/chip 计）。更多模型分片意味着你能用更多 HBM 并行加载权重；此时 FLOPs 并不是瓶颈。<d-footnote>也就是 FLOPs 时间不在关键路径上，我们要担心的是 ICI 时间超过参数加载时间。</d-footnote>我们来估算：模型分片到什么程度会开始卡住？
 
 $$\begin{align*}T_\text{HBM comms} = \frac{2DF}{Y \cdot W_\text{hbm}} && T_\text{ICI comms} = \frac{2BD}{W_\text{ici}}\end{align*}$$
 
 $$T_\text{ICI comms} > T_\text{HBM comms} \rightarrow \frac{W_\text{hbm}}{W_\text{ici}} > \frac{F}{Y \cdot B} \rightarrow Y > F / (B \cdot \beta)$$
 
-where $\beta = W_\text{hbm} / W_\text{ici}$. This number is usually around 8 for TPU v5e and TPU v6e. That means e.g. if $F$ is 16,384 and $B$ is 32, we can in theory do model parallelism up to `16384 / (32 * 8) = 64` ways without a meaningful hit in throughput. This assumes we can fully shard our KV caches 64-ways which is difficult: we discuss this below.
+其中 $\beta = W_\text{hbm}/W_\text{ici}$，对 TPU v5e/v6e 通常约为 8。比如 $F=16{,}384$、$B=32$ 时，我们理论上可以做到 `16384 / (32 * 8) = 64` 路模型并行，而对吞吐影响很小。前提是 KV cache 也能分成 64 份（这并不容易，下面会讲）。
 
-For the attention layer, we also model shard attention $$W_Q$$ and $$W_O$$ over heads Megatron style. The KV weights are quite small, and replicating them is often cheaper than sharding beyond $K$-way sharding.
+对注意力层，我们也常把 $W_Q$ 与 $W_O$ 按 heads 做 Megatron 式分片。KV 权重相对很小，很多时候复制它比“超过 $K$ 路再去分片”更划算。
 
-<p markdown=1 class="takeaway">**Takeaway:** our only options during generation are variants of model parallelism. We aim to move activations instead of KV caches or parameters, which are larger. When our batch size is large, we do model parallelism up to the FLOPs-ICI bound ($F / \alpha$). When our batch size is smaller, we can improve latency by model sharding more (at a modest throughput cost). When we want to model shard more ways than we have KV heads, we can shard our KVs along the batch dimension as well.</p>
+<p markdown=1 class="takeaway">**要点：**generation 阶段基本只能用各种模型并行。我们希望搬激活，而不是 KV cache 或参数（它们更大）。batch 大时按 FLOPs-ICI 上界（$F/\alpha$）做模型并行；batch 小时可以进一步加大模型分片来降延迟（吞吐小幅下降）。当你想分片到超过 KV heads 数时，可以把 KV 也沿 batch 维一起分片。</p>
 
-### Sharding the KV cache
+### KV cache 的分片
 
-**We also have an additional data structure that needs to be sharded — the KV cache.** Again, we almost always prefer to avoid replicating the cache, since it is the primary source of attention latency. To do this, we first Megatron-shard the KVs along the head dimension. This is limited to $K$-way sharding, so for models with a small number of heads, we shard the head dimension as much as possible and then shard along the batch dimension, i.e. $\text{KV}[2, B_Z, S, K_Y, H]$. This means the KV cache is completely distributed.
+**推理里还有一个必须分片的数据结构：KV cache。** 我们几乎总是希望避免复制 KV cache，因为它是注意力延迟的主要来源。常见做法是：先按 head 维做 Megatron 分片，这最多只能做到 $K$ 路。对 KV head 数较小的模型，我们会尽可能把 head 维分满，然后再沿 batch 维继续分片，例如 $\text{KV}[2, B_Z, S, K_Y, H]$。这样 KV cache 就能完全分布式存放。
 
-{% include figure.liquid path="assets/img/esta-figure.png" class="img-fluid" caption="<b>Figure:</b> comparison of the attention mechanism with (a) Multi head attention with pure model sharding and (b) Multiquery attention with batch sharding of the KV cache. Notice how we need two extra AllToAlls to shift the activations from model sharding to batch sharding, so they can act on the KV caches." %}
+{% include figure.liquid path="assets/img/esta-figure.png" class="img-fluid" caption="<b>图：</b> 注意力机制对比：(a) 纯模型分片的多头注意力；(b) KV cache 在 batch 维分片的 multi-query 注意力。注意：为了让激活从模型分片切换到 batch 分片以匹配 KV cache，需要额外两次 AllToAll。" %}
 
-The cost of this is two AllToAlls every attention layer — one to shift the Q activations to the batch sharding so we can compute attention with batch sharding, and one to shift the batch sharded attention output back to pure model sharded.
+这样做的代价是：每一层注意力都要做两次 AllToAll——一次把 Q 激活搬到 batch 分片上以便与 KV cache 对齐，另一次把 batch 分片的注意力输出搬回纯模型分片。
 
-{% details Here's the full algorithm! %}
+{% details 这里写出完整算法。 %}
 
-Here we'll write out the full attention algorithm with model parallelism over both $Y$ and $Z$. I apologize for using $K$ for both the key tensor and the KV head dimension. Let $M=N/K$.
+下面写出一个同时在 $Y$ 与 $Z$ 上做模型并行的注意力算法。抱歉我同时用 $K$ 表示 key 张量和 KV head 数。令 $M=N/K$。
 
 <div markdown=1 class="algorithm">
 
-1. X[B, D] = ... (existing activations, unsharded from previous layer)
-2. K[B<sub>Z</sub>, S, K<sub>Y</sub>, H], V[B<sub>Z</sub>, S, K, H] = ... (existing KV cache, batch sharded)
+1. X[B, D] = ... (上一层的激活，未分片)
+2. K[B<sub>Z</sub>, S, K<sub>Y</sub>, H], V[B<sub>Z</sub>, S, K, H] = ... (已有 KV cache，按 batch 分片)
 3. Q[B, N<sub>YZ</sub>, H] = X[B, D] \* W<sub>Q</sub>[D, N<sub>YZ</sub>, H]
 4. Q[B<sub>Z</sub>, N<sub>Y</sub>, H] = **AllToAll**<sub>Z->B</sub>(Q[B, N<sub>YZ</sub>, H])
 5. Q[B<sub>Z</sub>, K<sub>Y</sub>, M, H] = **Reshape**(Q[B<sub>Z</sub>, N<sub>Y</sub>, H])
@@ -408,94 +409,99 @@ Here we'll write out the full attention algorithm with model parallelism over bo
 11. X[B, D] {U<sub>YZ</sub>} = W<sub>O</sub>[N<sub>YZ</sub>, H, D] \*<sub>N,H</sub> O[B, N<sub>YZ</sub>, H]
 12. X[B, D] = **AllReduce**(X[B, D] { U<sub>YZ</sub>})
 
-This is pretty complicated but you can see generally how it works. The new comms are modestly expensive since they operate on our small activations, while in return we save a huge amount of memory bandwidth loading the KVs (which are stationary).
+这个算法很复杂，但整体结构你能看出来：新增通信只作用在较小的激活上，因此代价“还行”；换来的回报是我们避免了加载巨大的 KV cache（KV 是 stationary 的）。
 
 </div>
 
 {% enddetails %}
 
-* **Sequence sharding:** If the batch size is too small, or the context is long, we can sequence shard the KV cache. Again, we pay a collective cost in accumulating the attention across shards here. First we need to AllGather the Q activations, and then accumulate the KVs in a similar fashion to Flash Attention.
+* **序列分片（sequence sharding）：** 当 batch 太小、或上下文很长时，我们也可以对 KV cache 做 sequence 分片。此时需要付出额外 collective 成本来把注意力在各 shard 上累计：先 AllGather Q 激活，再以类似 Flash Attention 的方式累计 KVs。
 
-## Designing an Effective Inference Engine
+## 设计一个高效的推理引擎
 
-So far we've looked at how to optimize and shard the individual prefill and generate operations efficiently in isolation. To actually use them effectively, we need to design an inference engine which can feed these two operations at a point of our choosing on the latency/throughput Pareto frontier.
+到目前为止我们讨论的都是：prefill 与 generate 这两个算子分别怎么优化、怎么分片（把它们孤立起来看）。但要真正把它们用好，我们需要设计一个推理引擎：让系统能在延迟/吞吐的 Pareto 前沿上选择一个点，并稳定地“喂饱”这两种算子。
 
-The simplest method is simply to run a batch of prefill, then a batch of generations:
+最简单的做法是：先跑一批 prefill，再对这一批请求反复调用 generate 直到全部完成：
 
-{% include figure.liquid path="assets/img/batched-prefill.png" class="img-fluid" caption="<b>Figure:</b> in the simplest setup, requests are aggregated, and the server alternates between running a batch of prefills and calling the generate function until completion for all sequences." %}
+{% include figure.liquid path="assets/img/batched-prefill.png" class="img-fluid" caption="<b>图：</b> 最简单的 serving：把请求聚合起来；server 在“跑一批 prefill”与“循环 generate 直到结束”之间交替。" %}
 
-This is easy to implement and is the first inference setup in most codebases, but it has multiple drawbacks:
+它很容易实现，也是很多代码库最早的推理形态，但缺点很多：
 
-1. **Latency is terrible.** We couple the prefill and generate batch size. Time to first token (TTFT) is terrible at big prefill batch sizes — you need to finish all prefills before any users can see any tokens. Generate throughput is terrible at small batch sizes.
-2. **We block shorter generations on longer ones.** Many sequences will finish before others, leaving empty batch slots during generation, hurting generate throughput further. The problem exacerbates as batch size and generation length increases.
-3. **Prefills are padded.** Prefills are padded to the longest sequence and we waste a lot of compute. There are solutions for this, but historically XLA made it quite difficult to skip these FLOPs. Again this becomes worse the bigger the batch size and prefill sequence length.
-4. **We're forced to share a sharding between prefill and generation.** Both prefill and generate live on the same slice, which means we use the same topology and shardings (unless you keep two copies of the weights) for both and is generally unhelpful for performance e.g. generate wants a lot more model sharding.
+1. **延迟很糟。** prefill 与 generate 的 batch size 被绑死。prefill batch 大时 TTFT 糟糕：必须等所有 prefill 都结束，用户才看到第一个 token；而 generate batch 小时吞吐又很差。
+2. **短回复会被长回复拖住。** 一些序列很早就结束，generate 期间会出现很多空 slot，吞吐进一步变差。batch 越大、生成长度越长，这个问题越严重。
+3. **prefill 会 padding。** prefill 会 pad 到最长序列，浪费大量计算。有一些办法能避免，但历史上 XLA 很难“真正跳过这些 FLOPs”。batch 越大、prefill 越长，这个浪费越严重。
+4. **prefill 与 generate 被迫共用分片策略。** 两者在同一个 slice 上跑，意味着除非你存两份权重，否则它们必须共用拓扑与分片；这通常不利于性能，比如 generate 往往更需要更强的模型分片。
 
-Therefore this method is only recommended for edge applications (which usually only cares about serving a single user and using hardware with less FLOPs/byte) and rapid iteration early in the lifecycle of a Transformer codebase (due to its simplicity).
+因此这种做法通常只推荐给端侧应用（通常只服务一个用户、且硬件 FLOPs/byte 更低）或模型代码库早期快速迭代（因为实现简单）。
 
-A slightly better approach involves performing prefill at batch size 1 (where it is compute-bound but has reasonable latency) but batch multiple requests together during generation:
+稍好一点的方式是：prefill 用 batch=1（prefill 仍算力受限，但延迟更可控），而 generation 把多个请求 batch 在一起：
 
 {% include figure.liquid path="assets/img/interleaving.png" class="img-fluid" %}
 
-This will avoid wasted TTFT from batched prefill while keeping generation throughput high. We call this an **interleaved** configuration, since we "interleave" prefill and generation steps. This is very powerful for bulk generation applications like evaluations where throughput is the main goal. The orchestrator can be configured to prioritise prefill the moment any generation slots open up, ensuring high utilisation even for very large generation batch sizes. We can also avoid padding our prefill to the maximum length, since it isn't batched with another request.
+这样可以避免“大 prefill batch 导致的 TTFT 浪费”，同时维持 generation 的高吞吐。我们称它为 **interleaved（交错）**配置：prefill 与 generation step 交错执行。它对吞吐导向的批量生成应用（例如评测）很强：调度器可以在 generation slot 一空出来就立刻优先跑 prefill，从而在很大的 generation batch 下仍保持高利用率。并且因为 prefill 不再与其他请求一起 batch，我们也避免了 padding 到最大长度。
 
-The main disadvantage is that when the server is performing a prefill, the generation of all other requests pauses since all the compute resources will be consumed by the prefill. User A whose response is busy decoding will be blocked by user B whose prefill is occurring. This means even though TTFT has improved, the token generation will be jittery and slow on average, which is not a good user experience for many applications — other user's prefills are on the critical path of the overall latency of a request.
+主要缺点是：当 server 在跑一个 prefill 时，其他所有请求的 generation 都会暂停，因为算力资源都被 prefill 吃掉了。用户 A 的 decode 会被用户 B 的 prefill 卡住。虽然 TTFT 变好了，但 token 生成会变得抖动、平均更慢；对许多应用来说这并不是好的体验——其他人的 prefill 会出现在你的关键路径上。
 
-To get around this, we separate decode and prefill. While Transformer inference can be done on one server, it is often better from a latency standpoint to execute the two different tasks on two sets of TPUs/GPUs. Prefill servers generate KV caches that get sent across the network to the generate servers, which batch multiple caches together and generate tokens for each of them. We call this **"disaggregated"** serving.
+为了解决这个问题，我们把 decode 与 prefill 分离。虽然 Transformer 推理可以在一台 server 上做完，但从延迟角度看，常常更好的是：用两套 TPU/GPU 分别做这两件事。Prefill server 生成 KV cache，通过网络发给 generate server；generate server 把多份 KV cache batch 在一起，为每个请求生成 token。这个模式叫 **disaggregated（解耦式）** serving。
 
 {% include figure.liquid path="assets/img/disaggregation.png" class="img-fluid" %}
 
-This provides a few advantages:
+它有几个优势：
 
-1. **Low latency at scale**: A user's request never blocks on another user's, except if there is insufficient prefill capacity. The request should be immediately prefilled, then sent to the generation server, then immediately slotted into the generation buffer. If we expect many concurrent requests to come in, we can scale the number of prefill servers independently from the number of generate servers so users are not left in the prefill queue for an extended period of time.
+1. **规模化下的低延迟：** 一个用户的请求不会被另一个用户阻塞（除非 prefill 能力不足）。流程理想情况下是：请求立刻 prefill → 发送到 generation server → 立刻进入 generation buffer。如果并发请求很多，我们可以独立扩容 prefill server 与 generate server，让用户不会在 prefill 队列里等太久。
 
-2. **Specialization:** Quite often, the latency-optimal parameter sharding strategy/hardware topology for prefill and generate is quite different (for instance, more model parallelism is useful for generate but not prefill). Constraining the two operations to use the same sharding hurts the performance of both, and having two sets of weights uses memory. Also, by moving prefill onto its own server, it doesn't need to hold any KV caches except the one it's currently processing. That means we have a lot more memory free for history caching (see the next section) or optimizing prefill latency.
+2. **专门化：** prefill 与 generate 的“延迟最优拓扑/分片策略”往往不同（比如 generate 更需要模型并行，而 prefill 未必）。强行让两者共用同一分片会让两边都吃亏；存两份权重又很占内存。另外，prefill server 不需要长期持有 KV cache（除正在处理的那一份），因此它会释放出大量内存用于历史缓存（下一节）或优化 prefill 延迟。
 
-One downside is that the KV cache now needs to be shifted across the network. This is typically acceptable but again provides a motivation for reducing KV cache size.
+缺点是：KV cache 需要跨网络搬运。通常这是可接受的，但也进一步强化了“KV cache 越小越好”的动机。
 
-<p markdown=1 class="takeaway">**Takeaway:** for latency-sensitive, high-throughput serving, we typically have to separate prefill and generation into separate servers, with prefill operating at batch 1 and generation batching many concurrent requests together.</p>
+<p markdown=1 class="takeaway">**要点：**对延迟敏感、同时追求高吞吐的 serving，通常需要把 prefill 与 generation 拆到不同 server：prefill 用 batch=1 追求低延迟；generation 把大量并发请求 batch 在一起追求吞吐。</p>
 
-### Continuous batching
+### 连续 batching
 
-Problem (2) above motivates the concept of **continuous batching**. We optimize and compile:
+上面“短回复被长回复拖住”的问题，会自然引出 **continuous batching（连续 batching）**。我们会分别优化并编译：
 
-* A prefill function that handles variable context lengths and inserts results into a KV buffer with some maximum batch size and context length/number of pages.
-* A generate function which takes in the KV cache, and performs the generation step for all currently active requests.
+* 一个 prefill 函数：支持可变上下文长度，把结果插入一个带“最大 batch size + 最大上下文长度/页数”的 KV buffer。
+* 一个 generate 函数：读取 KV cache，对当前活跃请求做一次 generation step。
 
-We then combine these functions with an orchestrator which queues the incoming requests, calls prefill and generate depending on the available generate slots, handles history caching (see next section) and streams the tokens out.
+然后用一个 orchestrator（调度器）把它们串起来：排队请求、按可用 generation slot 调用 prefill/generate、处理历史缓存（下一节）、并把 token 流式输出给用户。
 
 {% include figure.liquid path="assets/img/continuous-batching.gif" class="img-fluid" %}
 
-### Prefix caching
+### 前缀缓存
 
-Since prefill is expensive and compute-bound (giving us less headroom), one of the best ways to reduce its cost is to do less of it. Because LLMs are autoregressive, the queries ["I”, "like”, "dogs”] and ["I”, "like”, "cats”] produce KV caches that are identical in the first two tokens. What this means is that, in principle, if we compute the "I like dogs” cache first and then the "I like cats” cache, we only need to do 1 / 3 of the compute. We can save most of the work by reusing the cache. This is particularly powerful in a few specific cases:
+prefill 很贵且算力受限（留给系统优化的余量更少），因此降低成本最有效的方式之一就是：**少做 prefill**。因为 LLM 是自回归的，["I", "like", "dogs"] 与 ["I", "like", "cats"] 的前两个 token 会产生完全相同的 KV cache。也就是说：如果我们先算完 "I like dogs" 的 cache，再算 "I like cats"，理论上只需要 1/3 的计算量。复用 cache 可以省掉大部分工作。在一些场景里尤其强：
 
-1. **Chatbots**: most chatbot conversations involve a back-and-forth dialog that strictly appends to itself. This means if we can save the KV caches from each dialog turn, we can skip computation for all but the newest tokens.
-2. **Few-shot prompting**: if we have any kind of few-shot prompt, this can be saved and reused for free. System instructions often have this form as well.
+1. **聊天机器人：** 大多数对话是不断 append 的。如果我们把每轮对话的 KV cache 存下来，那么下一轮只需要处理新增 token。
+2. **few-shot prompting：** 任何 few-shot prompt 都可以存下来复用。System prompt 通常也有这个性质。
 
-The only reason this is hard to do is memory constraints. As we've seen, KV caches are big (often many GB), and for caching to be useful we need to keep them around until a follow-up query arrives. Typically, any unused HBM on the prefill servers can be used for a local caching system. Furthermore, accelerators usually have a lot of memory on their CPU hosts (e.g. a 8xTPUv5e server has 128GiB of HBM, but around 450GiB of Host DRAM). This memory is much slower than HBM — too slow to do generation steps usually — but is fast enough for a cache read. In practice:
+它难就难在内存：KV cache 很大（常是 GB 级），而要让缓存有用，我们必须把它存到“可能会有后续请求到来”的时候。实践中：
 
-* Because the KV cache is local to the set of TPUs that handled the initial request, we need some form of affinity routing to ensure follow-up queries arrive at the same replica. This can cause issues with load balancing.
-* A smaller KV cache is helpful (again) — it enables us to save more KV caches in the same amount of space, and reduce read times.
-* The KV cache and their lookups can be stored quite naturally in a tree or trie. Evictions can happen on an LRU basis.
+* Prefill server 往往有一些闲置 HBM，可用作本地缓存。
+* 加速器的 CPU host 往往也有很大内存（例如 8xTPUv5e server 有 128GiB HBM，但 host DRAM 可能有 ~450GiB）。它比 HBM 慢得多（通常太慢，不适合做 generation），但对 cache read 足够快。
 
-{% include figure.liquid path="assets/img/prefix-caching-trie.png" class="img-fluid" caption="<b>Figure:</b> KV prefix cache implemented as an LRU trie. We can avoid duplicating KV memory by sharing prefixes. Source: <a href=\"https://research.character.ai/optimizing-inference/?ref=blog.character.ai\">Character.ai blog</a>." %}
+落地时常见注意点：
 
-### Let's look at an implementation: JetStream
+* KV cache 是“本地绑定到处理初次请求的那组 TPU”的，因此需要某种 affinity routing，让后续请求路由到同一副本；这会影响负载均衡。
+* KV cache 越小越好：同样内存能放更多 cache，读也更快。
+* KV cache 与查找天然适合用树/Trie 来存；淘汰可按 LRU 做。
 
-Google has open-sourced a library that implements this logic called [JetStream](https://github.com/google/JetStream). The server has a set of "prefill engines” and "generate engines”, usually on different TPU slices, which are orchestrated by a single controller. Prefill happens in the "[prefill thread](https://github.com/AI-Hypercomputer/JetStream/blob/c0f83127c16d7861cacc560303a28404c6cbb24c/jetstream/core/orchestrator.py#L499)”, while generation happens in the "[generate thread](https://github.com/AI-Hypercomputer/JetStream/blob/c0f83127c16d7861cacc560303a28404c6cbb24c/jetstream/core/orchestrator.py#L629)”. We also have a "[transfer thread](https://github.com/AI-Hypercomputer/JetStream/blob/c0f83127c16d7861cacc560303a28404c6cbb24c/jetstream/core/orchestrator.py#L592)” that orchestrates copying the KV caches from the prefill to generate slices.
+{% include figure.liquid path="assets/img/prefix-caching-trie.png" class="img-fluid" caption="<b>图：</b> 用 LRU trie 实现 KV 前缀缓存：通过共享前缀避免重复存 KV。来源：<a href=\"https://research.character.ai/optimizing-inference/?ref=blog.character.ai\">Character.ai 博客</a>。" %}
 
-The Engine interface (implemented [here](https://github.com/google/JetStream/blob/445f1aa8e857d0a09d72618e365daf80723bdf4c/jetstream/engine/engine_api.py#L138)) is a generic interface that any LLM must provide. The key methods are:
+### 看一个实现：JetStream
 
-* **prefill:** takes a set of input tokens and generates a KV cache.
-* **insert:** takes a KV cache and inserts it into the batch of KV caches that generate is generating from.
-* **generate:** takes a set of batched KV caches and generates one token per batch entry, appending a single token's KV cache to the decode state for each token.
+Google 开源了一个实现上述逻辑的库：[JetStream](https://github.com/google/JetStream)。server 里有一组 “prefill engines” 与 “generate engines”（通常跑在不同 TPU slice 上），由一个 controller 统一编排。Prefill 发生在 “[prefill thread](https://github.com/AI-Hypercomputer/JetStream/blob/c0f83127c16d7861cacc560303a28404c6cbb24c/jetstream/core/orchestrator.py#L499)”；generation 发生在 “[generate thread](https://github.com/AI-Hypercomputer/JetStream/blob/c0f83127c16d7861cacc560303a28404c6cbb24c/jetstream/core/orchestrator.py#L629)”。另外还有一个 “[transfer thread](https://github.com/AI-Hypercomputer/JetStream/blob/c0f83127c16d7861cacc560303a28404c6cbb24c/jetstream/core/orchestrator.py#L592)” 负责把 KV cache 从 prefill slice 复制到 generate slice。
 
-We also have a PyTorch version of JetStream available [here](https://github.com/google/jetstream-pytorch).
+JetStream 的 Engine 接口（实现见[这里](https://github.com/google/JetStream/blob/445f1aa8e857d0a09d72618e365daf80723bdf4c/jetstream/engine/engine_api.py#L138)）是任何 LLM 都要实现的通用接口。关键方法包括：
 
-## Worked Problems
+* **prefill：**输入 token，生成 KV cache。
+* **insert：**把一份 KV cache 插入到当前 generate 的 KV cache batch 里。
+* **generate：**对 batched KV cache 做一次 generation step：每个 batch entry 生成一个 token，并把该 token 的 KV 追加回 decode state。
 
-I'm going to invent a new model based on LLaMA-2 13B for this section. Here are the details:
+此外也有一个 PyTorch 版本：[jetstream-pytorch](https://github.com/google/jetstream-pytorch)。
+
+## 练习题
+
+这一节我们虚构一个“基于 LLaMA-2 13B”的新模型。模型参数如下：
 
 | hyperparam         | value  |
 | :----------------- | :----- |
@@ -507,73 +513,73 @@ I'm going to invent a new model based on LLaMA-2 13B for this section. Here are 
 | H (qkv_dim)        | 256    |
 | V (num_embeddings) | 32,128 |
 
-**Question 1:** How many parameters does the above model have? How large are its KV caches per token in int8? *You can assume we share the input and output projection matrices.*
+**问题 1：** 上面模型有多少参数？它的 KV cache 每 token 多大（int8）？*假设输入与输出投影矩阵共享。*
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Parameter count:**
+**参数量：**
 
-* MLP parameter count: $L * D * F * 3$
-* Attention parameter count: $L * 2 * D * H * (N + K)$
-* Vocabulary parameter: $D * V$ (since we share these matrices)
+* MLP 参数：$L * D * F * 3$
+* Attention 参数：$L * 2 * D * H * (N + K)$
+* 词表参数：$D * V$（因为共享输入/输出 embedding）
 
-Our total parameter count is thus $L * D * (3F + 2H * (N + K)) + D * V$. Plugging in the numbers above, we have `64 * 4096 * (3*16384 + 2 * 256 * (32 + 8)) + 4096 * 32128 = 18.4e9`. Thus, this model has about 18.4 billion parameters.
+因此总参数量为 $L * D * (3F + 2H * (N + K)) + D * V$。代入数值：`64 * 4096 * (3*16384 + 2 * 256 * (32 + 8)) + 4096 * 32128 = 18.4e9`，也就是约 184 亿参数。
 
-The KV caches are $2 * L * K * H$ per token in int8, which is `2 * 64 * 8 * 256 = 262kB` per token.
-
-{% enddetails %}
-
-**Question 2:** Say we want to serve this model on a TPUv5e 4x4 slice and can fully shard our KV cache over this topology. What's the largest batch size we can fit, assuming we use int8 for everything and want to support 128k sequences? What if we dropped the number of KV heads to 1?
-
-{% details Click here for the answer. %}
-
-Our KV caches have size $2 \cdot L \cdot K \cdot H$ per token in int8, or `2 * 64 * 8 * 256 = 262kB`. For 128k sequences, this means `262e3 * 128e3 = 33.5GB` per batch entry. Since each TPU has 16GB of HBM, including our parameters, the largest batch size we can fit is `(16 * 16e9 - 18.4e9) / 33.5e9 = 7`. If we had $K=1$, we would have 8 times this, aka about 56.
+KV cache（int8）每 token 大小是 $2 * L * K * H$，也就是 `2 * 64 * 8 * 256 = 262kB/token`。
 
 {% enddetails %}
 
-**Question 3:** How long does it take to load all the parameters into the MXU from HBM assuming they're fully sharded on a TPU v5e 4x4 slice? Assume int8 parameters. *This is a good lower bound on the per-step latency.*
+**问题 2：** 假设我们在 TPU v5e 4x4 slice 上部署该模型，并且能把 KV cache 完全分片到这个拓扑上。若全部用 int8，并希望支持 128k 上下文序列，最大 batch size 能到多少？如果把 KV head 数降到 1 呢？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-We have a total of 18.4B parameters, or 18.4e9 bytes in int8. We have 8.1e11 HBM bandwidth per chip, so it will take roughly `18e9 / (8.1e11 * 16) = 1.3ms` assuming we can fully use our HBM bandwidth.
-
-{% enddetails %}
-
-**Question 4:** Let's say we want to serve this model on a TPUv5e 4x4 slice using int8 FLOPs and parameters/activations. How would we shard it for both prefill and decode? *Hint: maybe answer these questions first:*
-
-1. What does ICI look like on a 4x4?
-2. What's the roofline bound on tensor parallelism?
-3. How can we shard the KV caches?
-
-For this sharding, what is the rough per-step latency for generation?
-
-**Question 5:** Let's pretend the above model is actually an MoE. An MoE model is effectively a dense model with E copies of the FFW block. Each token passes through k of the FFW blocks and these `k` are averaged to produce the output. Let's use `E=16` and `k=2` with the above settings.
-
-1. How many total and activated parameters does it have? *Activated means used by any given token.*
-2. What batch size is needed to become FLOPs bound on TPU v5e?
-3. How large are its KV caches per token?
-4. How many FLOPs are involved in a forward pass with T tokens?
-
-{% details Click here for the answer. %}
-
-(1) As an MoE, each MLP block now has $3 * E * D * F$ parameters, an increase of $E$ over the dense variant. Thus it now has $L * D * (3EF + 2H * (N + K)) + D * V$ or `64 * 4096 * (3*16*16384 + 2 * 256 * (32 + 8)) + 4096 * 32128 = 212e9` total parameters, an increase of about 12x. For activated parameters, we have $k$ rather than $E$ activated parameters, for a total of `64 * 4096 * (3*2*16384 + 2 * 256 * (32 + 8)) + 4096 * 32128 = 31.2e9`, an increase of less than 2x over the dense variant.
-
-(2) Because we have $E$ times more parameters for only $k$ times more FLOPs, our HBM roofline increases by a factor of $E/k$. That means on a TPU v5e we need about `240 * (16 / 2) = 1920` tokens.
-
-(3) The KV cache size stays the same as the MoE character doesn't change anything about the attention mechanism.
-
-(4) This is still $2 \cdot \text{activated params} \cdot T$. Thus this is $2 * \text{31.2e9} * T$.
+KV cache（int8）每 token 大小是 $2 \cdot L \cdot K \cdot H$，即 `262kB`。对 128k 上下文，单条请求的 KV cache 是 `262e3 * 128e3 = 33.5GB`。每颗 TPU v5e 有 16GB HBM（还得放参数），因此最大 batch size 约为 `(16 * 16e9 - 18.4e9) / 33.5e9 = 7`。如果 $K=1$，KV cache 缩小 8 倍，因此 batch size 大约是 56。
 
 {% enddetails %}
 
-**Question 6:** With MoEs, we can do "expert sharding”, where we split our experts across one axis of our mesh. In our standard notation, our first FFW weight has shape `[E, D, F]` and we shard it as [E<sub>Z</sub>, D<sub>X</sub>, F<sub>Y</sub>] where `X` is only used during training as our FSDP dimension. Let's say we want to do inference on a TPU v5e:
+**问题 3：** 假设参数在 TPU v5e 4x4 slice 上完全分片，int8 参数从 HBM 加载到 MXU 最少要多久？*这是一个很好的 per-step 延迟下界。*
 
-1. What's the HBM weight loading time for the above model on a TPU v5e 8x16 slice with Y=8, Z=16? How much free HBM is available per TPU?
-2. What is the smallest slice we could fit our model on?
+{% details 点此查看答案 %}
 
-**Question 7 [2D model sharding]:** Here we'll work through the math of what the [ESTI paper](https://arxiv.org/pdf/2211.05102) calls 2D weight-stationary sharding. We describe this briefly in Appendix B, but try doing this problem first to see if you can work out the math. The basic idea of 2D weight stationary sharding is to shard our weights along both the $D$ and $F$ axes so that each chunk is roughly square. This reduces the comms load and allows us to scale slightly farther.
+总参数量 18.4B（int8）即 18.4e9 字节。每芯片 HBM 带宽 8.1e11，16 芯片并行加载，时间约为 `18e9 / (8.1e11 * 16) = 1.3ms`（假设能充分利用带宽）。
 
-Here's the algorithm for 2D weight stationary:
+{% enddetails %}
+
+**问题 4：** 假设我们在 TPU v5e 4x4 slice 上用 int8 FLOPs、int8 参数/激活部署该模型。prefill 与 decode 分别该怎么分片？*提示：也许先回答这几个问题会更顺：*
+
+1. 4x4 的 ICI 拓扑长什么样？
+2. 张量并行的屋顶线界限是什么？
+3. KV cache 能怎么分片？
+
+在这种分片下，generation 的 per-step 延迟大概是多少？
+
+**问题 5：** 假设上面模型其实是 MoE。MoE 可以理解为：每层有 E 份 FFW block，token 会路由到其中 k 份；这 k 份输出取平均得到最终输出。取 `E=16`、`k=2`：
+
+1. 总参数量与 activated 参数量分别是多少？（activated 指任意一个 token 实际用到的参数量）
+2. 在 TPU v5e 上要多少 token batch 才能 FLOPs 受限？
+3. KV cache 每 token 多大？
+4. 前向处理 T 个 token 需要多少 FLOPs？
+
+{% details 点此查看答案 %}
+
+（1）MoE 下每个 MLP block 现在有 $3 * E * D * F$ 参数，相比稠密版增加 $E$ 倍。因此总参数量为 $L * D * (3EF + 2H * (N + K)) + D * V$，代入得 `64 * 4096 * (3*16*16384 + 2 * 256 * (32 + 8)) + 4096 * 32128 = 212e9`，约 2120 亿参数（增大约 12 倍）。activated 参数量把 $E$ 换成 $k$：`64 * 4096 * (3*2*16384 + 2 * 256 * (32 + 8)) + 4096 * 32128 = 31.2e9`，只比稠密版增大不到 2 倍。
+
+（2）因为参数增加了 $E$ 倍但 FLOPs 只增加了 $k$ 倍，HBM 屋顶线（算术强度门槛）会按 $E/k$ 增大。因此 TPU v5e 上大约需要 `240 * (16 / 2) = 1920` token。
+
+（3）KV cache 大小不变：MoE 不改变注意力结构。
+
+（4）仍然是 $2 \cdot \text{activated params} \cdot T$，即 $2 * \text{31.2e9} * T$。
+
+{% enddetails %}
+
+**问题 6：** MoE 还可以做 “expert sharding”：把专家沿 mesh 的某条轴分片。用我们的记法，第一张 FFW 权重形状是 `[E, D, F]`，我们分片为 [E<sub>Z</sub>, D<sub>X</sub>, F<sub>Y</sub>]，其中 `X` 在训练里才会用作 FSDP 轴。假设我们想在 TPU v5e 上做推理：
+
+1. 在 TPU v5e 8x16 slice 上，取 Y=8、Z=16，上面模型的 HBM 权重加载时间是多少？每颗 TPU 还剩多少空余 HBM？
+2. 这模型最小能塞进多小的 slice？
+
+**问题 7（2D 模型分片）：** 这里推导 [ESTI 论文](https://arxiv.org/pdf/2211.05102)里所谓的 2D weight-stationary 分片。我们在附录 B 里简单提过，但建议你先做这题再看。2D weight-stationary 的核心想法是：权重同时沿 $D$ 与 $F$ 两轴分片，让每个权重块尽量接近方阵，从而减少通信并让规模能再往上撑一点。
+
+2D weight-stationary 的算法如下：
 
 <div markdown=1 class="algorithm">
 
@@ -584,112 +590,112 @@ Here's the algorithm for 2D weight stationary:
 5.  Out[B, D<sub>XYZ</sub>] = **ReduceScatter**<sub>YZ</sub>(Out[B, D<sub>X</sub>] {U<sub>YZ</sub>})
 </div>
 
-Your goal is to work out $T_\text{math}$ and $T_\text{comms}$ for this algorithm and find when it will outperform traditional 3D model sharding?
+你的目标是推导这套算法的 $T_\text{math}$ 与 $T_\text{comms}$，并找出它在什么条件下会优于传统的 3D 模型分片。
 
-{% details Click here for the answer! %}
+{% details 点此查看答案 %}
 
-Let's work out $T_\text{math}$ and $T_\text{comms}$. All our FLOPs are fully sharded so as before we have $T_\text{math} = 4BDF / (N \cdot C)$ but our comms are now
+我们推导 $T_\text{math}$ 与 $T_\text{comms}$。所有 FLOPs 都完全分片，因此 $T_\text{math}=4BDF/(N\cdot C)$；通信项为：
 
 $$\begin{align*}
 T_\text{2D comms} = \frac{2BD}{2X \cdot W_\text{ici}} + \frac{4BF}{YZ \cdot W_\text{ici}} + \frac{2BD}{2X \cdot W_\text{ici}} = \frac{2BD}{X \cdot W_\text{ici}} + \frac{4BF}{YZ \cdot W_\text{ici}}
 \end{align*}$$
 
-where we note that the AllReduce is twice as expensive and we scale our comms by the number of axes over which each operation is performed. Assuming we have freedom to choose our topology and assuming $F=4D$ (as in LLaMA-2), we claim (by some basic calculus) that the optimal values for $X$, $Y$, and $Z$ are $X = \sqrt{N / 8}$, $YZ = \sqrt{8N}$ so the total communication is
+注意：AllReduce 是 AllGather 的 2 倍成本；并且我们按每个操作跨了多少条轴来缩放通信。假设我们可以自由选择拓扑，并取 $F=4D$（LLaMA-2 典型设置），通过一些简单微积分可以得到最优值：$X=\sqrt{N/8}$，$YZ=\sqrt{8N}$，于是总通信为：
 
 $$T_\text{2D comms} = \frac{2B}{W_\text{ici}} \left(\frac{D}{X} + \frac{8D}{YZ}\right) = \frac{\sqrt{128} BD}{\sqrt{N} \cdot W_\text{ici}} \approx \frac{11.3 BD}{\sqrt{N} \cdot W_\text{ici}}$$
 
-Firstly, copying from above, normal 1D model parallelism would have $T_\text{model parallel comms} = 4BD / (3 \cdot W_\text{ici})$, so when are the new comms smaller? We have
+而常规 1D 模型并行的通信是 $T_\text{model parallel comms}=4BD/(3\cdot W_\text{ici})$。我们比较两者：
 
 $$\begin{align*}
 T_\text{model parallel comms} > T_\text{2D comms} \iff \frac{4BD}{3 \cdot W_\text{ici}} > \frac{\sqrt{128} BD}{\sqrt{N} \cdot W_\text{ici}} \\
 \iff N > 128 \cdot \left(\frac{3}{4}\right)^2 = 81
 \end{align*}$$
 
-For a general $F$, we claim this condition is
+对一般 $F$，可得：
 
 $$N > 32 \cdot \left(\frac{F}{D}\right) \cdot \left(\frac{3}{4}\right)^2$$
 
-So that tells us if we have more than 81 chips, we're better off using this new scheme. Now this is a slightly weird result because we've historically found ourselves ICI bound at around ~20 way tensor parallelism. But here, even if we're communication-bound, our total communication continues to decrease with the number of total chips! What this tells us is that we can continue to increase our chips, increase our batch size, do more parameter scaling, and see reduced latency.
+因此当芯片数超过 81 时，这个 2D 方案更好。这个结果有点反直觉：历史上我们常觉得 ~20 路张量并行附近就会 ICI 受限；但这里即便我们通信受限，总通信仍会随总芯片数增长而下降！这意味着：你仍然可以继续加芯片、加 batch、加参数规模，并看到延迟进一步降低。
 
 {% enddetails %}
 
-<h3 markdown=1 class="next-section">That's all for Part 7! For Part 8, with a look at how we might serve LLaMA 3 on TPUs, click [here](../applied-inference).</h3>
+<h3 markdown=1 class="next-section">第 7 部分就到这里！第 8 部分会具体看看如何在 TPU 上部署 LLaMA 3，[点这里](../applied-inference)。</h3>
 
-## Appendix
+## 附录
 
-### Appendix A: How real is the batch size > 240 rule?
+### 附录 A：batch size > 240 这条规则有多真？
 
-The simple rule we provided above, that our batch size must be greater than 240 tokens to be compute-bound, is roughly true but ignores some ability of the TPU to prefetch the weights while other operations are not using all available HBM, like when doing inter-device communication.
+我们上面给出的简单规则是：batch size 必须大于 240 token 才算力受限。它大体正确，但忽略了 TPU 的一个能力：当其他算子没有用满 HBM 时，TPU/编译器可能会预取权重（例如做跨设备通信时）。
 
-Here's an empirical plot of layer time (in microseconds) for a small Transformer with d<sub>model</sub> 8192, d<sub>ff</sub> 32768, and only 2 matmuls per layer. This comes from [this Colab notebook](https://colab.sandbox.google.com/drive/1_6krERgtolH7hbUIo7ewAMLlbA4fqEF8?usp=sharing). You'll see that step time increases very slowly up until around batch 240, and then increases linearly.
+下面是一个小 Transformer 的实测：d<sub>model</sub>=8192、d<sub>ff</sub>=32768、每层只有 2 次 matmul。数据来自[这个 Colab](https://colab.sandbox.google.com/drive/1_6krERgtolH7hbUIo7ewAMLlbA4fqEF8?usp=sharing)。你会看到：step time 在 batch 240 之前增长很慢，之后才近似线性增长。
 
 {% include figure.liquid path="assets/img/batch-scaling-latency.png" class="img-fluid img-small" %}
 
-Here's the actual throughput in tokens / us. This makes the argument fairly clearly. Since our layer is about 600M parameters sharded 4 ways here, we'd expect a latency of roughly 365us at minimum.
+下面是实际吞吐（tokens/us），更直观：由于这层大约 6 亿参数且 4 路分片，我们预期最小延迟约为 365us。
 
 {% include figure.liquid path="assets/img/batch-scaling-throughput.png" class="img-fluid img-small" %}
 
-So at least in this model, we do in fact see throughput increase until about BS240 per data parallel shard.
+至少在这个模型里，吞吐确实会提升到每个 data-parallel shard 的 BS≈240 左右。
 
-### Appendix B: 2D Weight Stationary sharding
+### 附录 B：2D Weight Stationary 分片
 
-As the topology grows, if we have access to higher dimensional meshes (like that of TPUs) it is possible to refine this further with "**2D Weight Sharding"** by introducing a second sharding axis. We call this "**2D Weight Stationary**”, and was described in more detail in the [Efficiently Scaling Transformer Inference paper](https://arxiv.org/abs/2211.05102).
+当拓扑继续变大，如果我们能用更高维 mesh（TPU 就是），就可以通过引入第二条分片轴把方案进一步优化：这叫 “**2D Weight Sharding**”，我们也称 “**2D Weight Stationary**”。[Efficiently Scaling Transformer Inference](https://arxiv.org/abs/2211.05102) 里有更完整的描述。
 
-Because we're only sharding the hidden $$F$$ dimension in Megatron, it can become significantly smaller than $$E$$ (the $$d_\text{model}$$ dimension) once the number of chips grows large with 1D sharding. This means at larger batch sizes, it can be more economical to perform a portion of the collectives over the hidden dimension after the first layer of the MLP is applied.
+Megatron 只在隐藏维 $$F$$ 上分片。当芯片数用 1D 分片变得很大时，$$F$$ 会显著小于 $$E$$（也就是 $$d_\text{model}$$）。这意味着：在较大 batch 下，如果在 MLP 第一层之后沿 hidden 维做一部分 collectives，可能更经济。
 
 {% include figure.liquid path="assets/img/2d-weight-stationary.png" class="img-fluid img-small" %}
 
-This figure shows:
+图里展示了：
 
-1. 1D weight-stationary sharding, a.k.a. Pure Megatron sharding, where activations are fully replicated after AllGather, and weights are fully sharded over the hidden F dimension.
-2. 2D weight stationary sharding, where weights are sharded over both the hidden F and reduction E dimension, and activations are sharded over the E dimension. We perform an AllGather on the (yz) axis before the first layer, then ReduceScatter on the (x) axis.
+1. 1D weight-stationary（纯 Megatron）：AllGather 之后激活完全复制，权重在隐藏维 F 上完全分片。
+2. 2D weight-stationary：权重在隐藏维 F 与 reduction 维 E 上都分片，激活在 E 维上分片。第一层前在 (yz) 轴上 AllGather，随后在 (x) 轴上 ReduceScatter。
 
-For the attention layer, Megatron style sharding is also relatively simple for smaller numbers of chips. However, Megatron happens over the $$n_\text{heads}$$ dimension, which puts a limit on the amount of sharding that is possible. Modifying the 2D sharding for attention (instead of sharding the hidden dimension, we shard the $$n_\text{heads}$$ dimension), we gain the ability to scale further.
+对注意力层来说，小规模芯片数下 Megatron 分片也比较简单；但 Megatron 是沿 $$n_\text{heads}$$ 维做的，这会限制可分片的路数。若把 2D 分片方案改到注意力上（不分 hidden 维，改分 $$n_\text{heads}$$），就能继续往上扩展。
 
-### Appendix C: Latency bound communications
+### 附录 C：延迟受限的通信
 
-As a recap, in [Section 3](../sharding) we derived the amount of time it takes to perform an AllGather into a tensor of size B on each TPU, over X chips on a 1D ring with links of full-duplex bandwidth of WICI and latency Tmin.
+回顾一下：在[第 3 部分](../sharding)我们推导了：在 1D ring 上、X 颗芯片、全双工带宽 WICI、延迟 Tmin，把一个大小为 B 的张量做 AllGather 的时间为：
 
 $$T_{total} = \max\left(\frac{T_{min} \cdot |X|}{2}, \frac{B}{W_{ICI}}\right)$$
 
-For large B, the wall clock stays relatively constant because as you add more chips to the system, you simultaneously scale the amount of data movement necessary to perform the operation and the total bandwidth available.
+当 B 很大时，墙钟时间相对稳定，因为加芯片会同时增加需要搬的数据量，也会增加总带宽。
 
 {% include figure.liquid path="assets/img/all-gather.gif" class="img-fluid" %}
 
-Because of the relatively low amounts of data being moved during latency optimized inference, collectives on activations are often bound by the latency term (especially for small batch sizes). One can visualise the latency quite easily, by counting the number of hops we need to complete before it is completed.
+但在“低延迟优化的推理”里，激活通信的数据量往往很小，因此常常被延迟项卡住（尤其是小 batch）。可视化延迟的一个简单办法是：数 hop 数——要多少 hop 才能完成。
 
-On TPUs, if the tensor size-dependent part of communication is less than 1 microsecond per hop (a hop is communication between two adjacent devices) we can be bottlenecked by the fixed overhead of actually dispatching the collective. With `4.5e10` unidirectional ICI bandwidth, ICI communication becomes latency bound when: $$(\text{bytes} / n_\text{shards}) / 4.5e10 < 1e-6$$. For 8-way Megatron sharding, this is when `buffer_size < 360kB`. **This actually is not that small during inference:** with `BS=16` and `D=8192` in int8, our activations will use `16*8192=131kB`, so we're already latency bound.
+在 TPU 上，如果通信的“数据量相关部分”小于每 hop 1us，我们就可能被 collective 的固定派发开销卡住。单向 ICI 带宽 `4.5e10` 下，若 $$(\text{bytes}/n_\text{shards})/4.5e10 < 1e-6$$ 就会延迟受限。以 8 路 Megatron 分片为例：`buffer_size < 360kB` 时延迟受限。**这在推理里其实并不算小：**例如 `BS=16`、`D=8192`、int8 激活时，激活大小 `16*8192=131kB`，已经是延迟受限了。
 
-<p markdown=1 class="takeaway">**Takeaway:** our comms become latency bound when $$\text{total bytes} < W_{ICI} \times 1e-6$$. For instance, with model parallelism over $$Y$$, we become bound in int8 when $$Y > BD / 45,000$$.</p>
+<p markdown=1 class="takeaway">**要点：**通信在 $$\text{total bytes} < W_{ICI} \times 1e-6$$ 时会变成延迟受限。比如做 $$Y$$ 路模型并行时，int8 下当 $$Y > BD/45{,}000$$ 就会被延迟卡住。</p>
 
-There's a parallel to be drawn here with the compute roofline — we are incurring the fixed cost of some small operations (latency for comms, memory bandwidth for matmuls).
+这和计算屋顶线有一个有趣的类比：我们都在付出一些“小操作的固定成本”（通信是延迟，matmul 是内存带宽/派发），并在小规模下被它们卡住。
 
-### Appendix D: Speculative Sampling
+### 附录 D：推测采样（Speculative Sampling）
 
-When we *really* care about end to end latency, there is one extra trick we can employ called speculative sampling<d-cite key="spec1"></d-cite><d-cite key="spec2"></d-cite>. As a recap, we usually generate tokens from a large Transformer one by one:
+当我们*真的*非常在意端到端延迟时，还有一个额外技巧：推测采样（speculative sampling）<d-cite key="spec1"></d-cite><d-cite key="spec2"></d-cite>。回顾一下：通常我们用大模型逐 token 生成：
 
 {% include figure.liquid path="assets/img/spec-sampling1.png" class="img-fluid" %}
 
-With speculative sampling, we use a smaller, cheaper model to generate tokens and then check the result with the big model. This is easiest to understand with *greedy decoding*:
+推测采样的思路是：先用一个更小、更便宜的模型先生成一些 token，再用大模型检查并纠正。用 *greedy decoding* 最容易理解：
 
 {% include figure.liquid path="assets/img/spec-sampling2.png" class="img-fluid" %}
 
-1. We sample greedily from some smaller, cheaper model. Ideally we use a model trained to match the larger model, e.g. by distillation, but it could be as simple as simply using n-grams or token matching a small corpus of text.
-2. After we've generated K tokens, we use the big model to compute the next-token logits for all the tokens we've generated so far.
-3. Since we're decoding greedily, we can just check if the token generated by the smaller model has the highest probability of all possible tokens. If one of the tokens is wrong, we take the longest correct prefix and replace the first wrong token with the correct token, then go back to (1). If all the tokens are correct, we can use the last correct logit to sample an extra token before going back to (1).
+1. 用一个小模型做 greedy 采样。理想情况是它通过蒸馏等方式拟合大模型，但也可以更简单（比如 n-gram 或基于语料的匹配）。
+2. 生成 K 个 token 后，用大模型一次性计算“到目前为止所有 token”的下一 token logits。
+3. 因为是 greedy，我们只需检查：小模型给出的 token 是否在大模型下概率最大。若某个 token 错了，就取最长正确前缀，把第一个错误 token 替换成正确 token，然后回到 (1)；若全部正确，则还可以用最后一步 logits 额外采样一个 token 再回到 (1)。
 
-**Why is this a latency win?** This scheme still requires us to do the FLOPs-equivalent of one forward pass through the big model for every token, but because we can batch a bunch of tokens together, we can do all these FLOPs in one forward pass and take advantage of the fact that we're *not* *compute-bound* to score more tokens for free.
+**为什么能降低延迟？** 这个方案本质上仍需要“大模型每个 token 一次前向”等价的 FLOPs，但因为我们把多个 token batch 在一次前向里一起算，就能利用“我们并没有算力受限”的事实，从硬件里榨出更多 token。于是我们可以“在一次 step 里多拿几个 token”，等效降低每 token 延迟。
 
-Every accepted token becomes more expensive in terms of FLOPs on average (since some will be rejected, and we have to call a draft model), but we wring more FLOPs out of the hardware, and the small model is cheap, so we win overall. We also share KV cache loads across multiple steps, so **speculative decoding can also be a throughput win for long context.** Since everything has been checked by the big model, we don't change the sampling distribution at all (though the exact trajectory will differ for non-greedy).
+平均来看，每个接受的 token 会更贵（有些会被拒绝、还要跑 draft 模型），但我们能更充分利用硬件，而小模型很便宜，于是总体仍可能更划算。并且我们还能跨多个 step 共享 KV cache 的加载，因此 **推测解码在长上下文下也可能提升吞吐**。因为所有 token 都被大模型验证过，采样分布并不会改变（当然非 greedy 下轨迹会不同）。
 
-Traditionally, speculative decoding relies on the existence of a smaller model with a similar sampling distribution to the target model, e.g. LLaMA-2 2B for LLaMA-2 70B, which often doesn't exist. Even when this is available, the smaller drafter can still be too expensive if the acceptance rate is low. Instead, it can be helpful to embed a drafter within the main model, for instance by adding a dedicated drafter head to one of the later layers of the base model<d-cite key="eagle"></d-cite><d-cite key="medusa"></d-cite><d-cite key="DeepSeek3"></d-cite>. Because this head shares most of its parameters with the main model, it's faster to run and matches the sampling distribution more closely.
+传统推测解码通常要求存在一个“小模型”，且它的采样分布要接近目标模型（比如用 LLaMA-2 2B 给 LLaMA-2 70B 做 draft），但这种小模型并不总存在；即使存在，如果接受率低，小模型也可能不够便宜。另一种做法是：把 drafter 直接嵌进大模型里，比如在靠后的某层加一个专门的 drafter head<d-cite key="eagle"></d-cite><d-cite key="medusa"></d-cite><d-cite key="DeepSeek3"></d-cite>。因为这个 head 与主模型共享大部分参数，它跑起来更快，也更贴近主模型分布。
 
-For normal autoregressive sampling the token/s is the same as the step time. We are still beholden to the theoretical minimum step time according to the Arithmetic Intensity section here (in fact, Speculative Sampling step times are usually quite a bit slower than normal autoregressive sampling, but because we get more than 1 token out per step on average we can get much better tokens/s).
+对常规自回归采样来说，token/s 与 step time 等价；我们仍受制于本节前面推导的理论最小 step time（按算术强度估计）。实际上，推测采样的 step 往往比普通自回归更慢，但因为平均每 step 能拿到 >1 个 token，因此 tokens/s 可以更好。
 
-{% include figure.liquid path="assets/img/spec-sampling3.png" class="img-fluid" caption="<b>Figure:</b> this figure shows the per-step latency and speculation success rate for Chinchilla (a 70B model from DeepMind) with a 4B parameter drafter (small model). For XSum (a natural language dataset), the ideal amount of speculation is about 3-4 tokens ahead, while HumanEval (a coding dataset) is more predictable and sees wins from more aggressive speculation." %}
+{% include figure.liquid path="assets/img/spec-sampling3.png" class="img-fluid" caption="<b>图：</b> Chinchilla（70B）+ 4B drafter 时，不同任务下的 per-step 延迟与推测成功率。对 XSum（自然语言数据集），理想推测长度约为 3～4 token；HumanEval（代码数据集）更可预测，因此更激进的推测也能带来收益。" %}
 
-**How does this work for non-greedy decoding?** This is a bit more complicated, but essentially boils down to a Metropolis-Hastings inspired algorithm where we have $$P_{\text{draft model}}(\text{chosen token})$$ and $$P_{\text{target model}}(\text{chosen token})$$ derived from the logits, and reject the chosen token probabilistically if the ratio of these probabilities is smaller than some threshold.
+**非 greedy 解码时怎么办？** 会更复杂一些，本质上是一个受 Metropolis-Hastings 启发的算法：我们从 logits 得到 $$P_{\text{draft model}}(\text{chosen token})$$ 与 $$P_{\text{target model}}(\text{chosen token})$$，当两者比值小于某个阈值时，以一定概率拒绝该 token。
 
-These [two](https://arxiv.org/abs/2211.17192) [papers](https://arxiv.org/abs/2302.01318) derived this concurrently and have good examples of how this works in practice.
+这 [两](https://arxiv.org/abs/2211.17192) [篇](https://arxiv.org/abs/2302.01318)论文几乎同时推导出了该算法，并给出了很好的实践例子。
 
-<p markdown=1 class="takeaway">**Takeaway:** Speculative sampling is yet another powerful lever for trading throughput for better per token latency. However, in the scenario where batch size is limited (e.g. small hardware footprint or large KV caches), it becomes a win-win.</p>
+<p markdown=1 class="takeaway">**要点：**推测采样是又一个“用吞吐换每 token 延迟”的强力旋钮。但当 batch size 受限（例如硬件规模小或 KV cache 太大）时，它甚至可能是 win-win。</p>

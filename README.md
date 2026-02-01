@@ -1,23 +1,23 @@
-# How To Scale Your Model
+# 如何扩展你的模型
 
-This book aims to demystify the art of scaling LLMs on TPUs. We try to explain how TPUs work, how LLMs actually run at scale, and how to pick parallelism schemes during training and inference that avoid communication bottlenecks. The book is available at https://jax-ml.github.io/scaling-book.
+这本书希望把「在 TPU 上把大语言模型做大、跑快」这件事讲清楚。我们会解释 TPU 如何工作、LLM 在真实硬件上到底怎么跑，以及在训练与推理时该如何选择并行方案，尽量避开通信瓶颈。在线版本： https://jax-ml.github.io/scaling-book。
 
-### Acknowledgments
+### 致谢
 
-This book was written by Jacob Austin, Sholto Douglas, Roy Frostig, Anselm Levskaya, Charlie Chen, Sharad Vikram, Federico Lebron, Peter Choy, Vinay Ramasesh and Albert Webson at Google DeepMind. Many of the ideas were first derived by James Bradbury and Reiner Pope.
+本书由 Google DeepMind 的 Jacob Austin、Sholto Douglas、Roy Frostig、Anselm Levskaya、Charlie Chen、Sharad Vikram、Federico Lebron、Peter Choy、Vinay Ramasesh 与 Albert Webson 撰写。书中的许多关键想法最早由 James Bradbury 和 Reiner Pope 推导与沉淀。
 
-The website uses a Distill-style Jekyll theme created by https://github.com/alshedivat/al-folio and the Distill team. Thank you!
+本网站使用 Distill 风格的 Jekyll 主题，由 https://github.com/alshedivat/al-folio 与 Distill 团队制作。感谢！
 
-### Running Locally
+### 本地运行
 
-To build this repo locally, you will need Ruby, ImageMagick, and Jupyter installed, which for MacOS can be installed with Homebrew using
+要在本地构建本仓库，你需要安装 Ruby、ImageMagick 和 Jupyter。在 macOS 上可以用 Homebrew 安装：
 
 ```
 brew install imagemagick ruby
 pip install jupyter
 ```
 
-After this is installed, you should make sure the correct version of Ruby is found in PATH. You should have at least Ruby 3.4.5 installed. Then you ought to be able to run
+安装完成后，请确认 PATH 中使用的是正确版本的 Ruby（至少 Ruby 3.4.5）。然后你应该可以运行：
 
 ```
 git clone https://github.com/jax-ml/scaling-book.git
@@ -26,44 +26,44 @@ bundle install
 bundle exec jekyll serve
 ```
 
-Once you have run jekyll serve successfully, the book will be available at `http://127.0.0.1:4000/scaling-book`.
+`jekyll serve` 成功后，书会在 `http://127.0.0.1:4000/scaling-book` 提供访问。
 
-The Github Pages deployment is handled by a GitHub Action that runs automatically on new commits to the main branch.
+GitHub Pages 的部署由 GitHub Action 负责：main 分支每次有新提交都会自动触发。
 
-### Generating a Single Document
+### 生成单一文档
 
-To combine all chapters into a single markdown file with standardized formatting:
+要把所有章节合并为一个、并统一格式的 Markdown 文件：
 
 ```bash
 python bin/convert_to_single_md.py
 ```
 
-This generates `scaling-book-combined.md` in the repository root. The script:
-- Strips Jekyll frontmatter
-- Converts `{% include figure.liquid %}` to standard markdown images
-- Converts internal page links to anchor links
-- Converts inline `$$` math to `$`
-- Strips unsupported LaTeX commands (with warnings)
+脚本会在仓库根目录生成 `scaling-book-combined.md`，并会：
+- 去掉 Jekyll frontmatter
+- 把 `{% include figure.liquid %}` 转成标准 Markdown 图片
+- 把站内页面链接转成锚点链接
+- 把行内 `$$` 数学公式转成 `$`
+- 移除不支持的 LaTeX 命令（并给出警告）
 
-To convert the combined markdown to a Word document:
+要把合并后的 Markdown 转成 Word：
 
 ```bash
 pandoc scaling-book-combined.md -o scaling-book.docx
 ```
 
-### Contributing and Contact
+### 贡献与联系
 
-If you see any issues or have questions, please leave a comment on the website itself (powered by Giscus) or in the GitHub discussion. Feel free to send a PR if you want to contribute. You can also email jaaustin [at] google [dot] com.
+如果你发现问题或有疑问，欢迎直接在网站里留言（由 Giscus 提供评论功能），或在 GitHub discussion 里讨论。也欢迎提 PR。你也可以邮件联系：jaaustin [at] google [dot] com。
 
-To contribute on GitHub you will need to sign a Google "Contributor License Agreement" (CLA). You can do that here: https://cla.developers.google.com/clas.
+如果要在 GitHub 上贡献代码，你需要签署 Google 的「贡献者许可协议」（CLA）。签署地址： https://cla.developers.google.com/clas。
 
-### Citation
+### 引用
 
-For attribution in academic contexts, please cite this work as
+学术场景引用请使用：
 
 ```Austin et al., "How to Scale Your Model", Google DeepMind, online, 2025.```
 
-BibTeX citation
+BibTeX：
 
 ```
 @article{scaling-book,
@@ -78,4 +78,4 @@ BibTeX citation
 
 ![dragon](assets/img/dragon.png)
 
-*This book was originally called "How To Scale Your Dragon", after the Dreamworks film, hence the dragon imagery.*
+*本书最初的名字叫 “How To Scale Your Dragon”（致敬梦工厂电影），所以才会有这些“龙”的视觉元素。*

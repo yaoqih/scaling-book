@@ -1,8 +1,8 @@
 ---
 layout: distill
-title: "How to Think About TPUs"
+title: "如何理解 TPU"
 # permalink: /main/
-description: "This section is all about how TPUs work, how they're networked together to enable multi-chip training and inference, and how this affects the performance of our favorite algorithms. There's even some good stuff for GPU users too!"
+description: "这一节会讲清楚 TPU 的工作原理、它们如何互联成多芯片系统以支撑训练与推理，以及这些硬件特性会怎样影响我们常用算法的性能。顺带也会给 GPU 用户一些很有用的内容！"
 date: 2025-02-04
 future: true
 htmlwidgets: true
@@ -13,10 +13,10 @@ hidden: false
 section_number: 2
 
 previous_section_url: "../roofline"
-previous_section_name: "Part 1: Rooflines"
+previous_section_name: "第 1 部分：屋顶线"
 
 next_section_url: ../sharding
-next_section_name: "Part 3: Sharding"
+next_section_name: "第 3 部分：分片"
 
 bibliography: main.bib
 
@@ -53,16 +53,18 @@ authors:
 #     for hyperlinks within the post to work correctly.
 #   - please use this format rather than manually creating a markdown table of contents.
 toc:
-  - name: What Is a TPU?
-  - name: TPU Networking
-  - name: Key Takeaways
+  - name: TPU 是什么？
+  - name: TPU 的网络互联
+  - name: 核心要点
   - subsections:
-    - name: TPU specs
-  - name: Worked Problems
-  - name: Appendix
+    - name: TPU 参数
+  - name: 练习题
+  - name: 附录
   - subsections:
-    - name: "Appendix A: More on TPU internals"
-    - name: "Appendix B: How does a systolic array work?"
+    - name: "附录 A：TPU 内部细节补充"
+      id: appendix-a-more-on-tpu-internals
+    - name: "附录 B：脉动阵列是怎么工作的？"
+      id: appendix-b-how-does-a-systolic-array-work
 
 # Below is an example of injecting additional post-specific styles.
 # This is used in the 'Layouts' section of this post.
@@ -84,291 +86,299 @@ _styles: >
   }
 ---
 
-<p markdown=1 class="announce">You might also enjoy reading the new [Section 12](../gpus) on NVIDIA GPUs!</p>
+<p markdown=1 class="announce">你可能也会喜欢读读新增的[第 12 节](../gpus)：NVIDIA GPU。</p>
 
-## What Is a TPU?
+## TPU 是什么？
 
-**A TPU is basically a compute core that specializes in matrix multiplication (called a TensorCore) attached to a stack of fast memory (called high-bandwidth memory or HBM)<d-cite key="tpu_paper"></d-cite>.** Here's a diagram:
+**TPU 大体上就是：一个专门做矩阵乘法的计算核心（叫 TensorCore），再配上一摞高速内存（HBM，高带宽内存）<d-cite key="tpu_paper"></d-cite>。** 先看张图：
 
-{% include figure.liquid path="assets/img/tpu-chip.png" class="img-fluid" caption="<b>Figure:</b> the basic components of a TPU chip. The TensorCore is the gray left-hand box, containing the matrix-multiply unit (MXU), vector unit (VPU), and vector memory (VMEM)." %}
+{% include figure.liquid path="assets/img/tpu-chip.png" class="img-fluid" caption="<b>图：</b> TPU 芯片的基本组成。TensorCore 是左侧的灰色大框，里面包含矩阵乘法单元（MXU）、向量处理单元（VPU）以及向量内存（VMEM）。" %}
 
-You can think of the TensorCore as basically just being a really good matrix multiplication machine, but it has a few other functions worth noting. The TensorCore has three key units:
+你可以把 TensorCore 想成一台超擅长矩阵乘法的机器，不过它还负责几件值得注意的事。TensorCore 里主要有三块：
 
-* The **MXU** (Matrix Multiply Unit) is the core of the TensorCore. For most TPU generations, it performs one `bfloat16[8,128] @ bf16[128,128] -> f32[8,128]` matrix multiply<d-footnote>TPU v6e (Trillium) has a 256x256 MXU, while all previous generations use 128x128</d-footnote> every 8 cycles using a systolic array (see <a href="#appendix-b-how-does-a-systolic-array-work">Appendix B</a> for details).
-  * This is about `5e13` bf16 FLOPs/s per MXU at 1.5GHz on TPU v5e. Most TensorCores have 2 or 4 MXUs, so e.g. the total bf16 FLOPs/s for TPU v5e is `2e14`.
-  * TPUs also support lower precision matmuls with higher throughput (e.g. each TPU v5e chip can do `4e14` int8 OPs/s).
+* **MXU**（Matrix Multiply Unit，矩阵乘法单元）是 TensorCore 的核心。对大多数 TPU 世代，它用脉动阵列（systolic array，详见 <a href="#appendix-b-how-does-a-systolic-array-work">附录 B</a>）每 8 个 cycle 做一次 `bfloat16[8,128] @ bf16[128,128] -> f32[8,128]` 的矩阵乘法<d-footnote>TPU v6e（Trillium）的 MXU 是 256x256，而更早的世代是 128x128。</d-footnote>。
+  * 在 TPU v5e、1.5GHz 时，单个 MXU 大约是 `5e13` bf16 FLOPs/s。大多数 TensorCore 有 2 或 4 个 MXU，所以比如 TPU v5e 的 bf16 峰值大约是 `2e14`。
+  * TPU 也支持更低精度、吞吐更高的 matmul（例如每颗 TPU v5e 芯片可以做到 `4e14` int8 OPs/s）。
 
-* The **VPU** (Vector Processing Unit) performs general mathematical operations like ReLU activations or pointwise addition or multiplication between vectors. Reductions (sums) are also performed here. <a href="#appendix-a-more-on-tpu-internals">Appendix A</a> provides more details.
-* **VMEM** (Vector Memory) is an on-chip scratchpad located in the TensorCore, close to the compute units. It is much smaller than HBM (for example, 128 MiB on TPU v5e) but has a much higher bandwidth to the MXU. VMEM operates somewhat like an L1/L2 cache on CPUs but is much larger and programmer-controlled. Data in HBM needs to be copied into VMEM before the TensorCore can do any computation with it.
+* **VPU**（Vector Processing Unit，向量处理单元）负责更通用的数学运算，比如 ReLU 激活、向量之间逐点加/乘等；各种归约（求和）也在这里做。更多细节见 <a href="#appendix-a-more-on-tpu-internals">附录 A</a>。
+* **VMEM**（Vector Memory，向量内存）是 TensorCore 里的片上 scratchpad，离计算单元很近。它比 HBM 小得多（例如 TPU v5e 上只有 128 MiB），但给 MXU 的带宽高得多。VMEM 有点像 CPU 的 L1/L2 cache：思路类似，但更大，而且主要由程序员显式控制。要让 TensorCore 对某个张量做计算，通常要先把数据从 HBM 复制到 VMEM。
 
-**TPUs are very, very fast at matrix multiplication**. It's mainly what they do and they do it well. [TPU v5p](https://cloud.google.com/tpu/docs/v5p#system_architecture), one of the most powerful TPUs to date, can do `2.5e14` bf16 FLOPs / second / core or `5e14` bf16 FLOPs / sec / chip. A single pod of 8960 chips can do 4 exaflops / second. That's *a lot*. That's one of the most powerful supercomputers in the world. And Google has a lot of them.<d-footnote>TPUs, and their systolic arrays in particular, are such powerful hardware accelerators because matrix multiplication is one of the few algorithms that uses $O(n^3)$ compute for $O(n^2)$ bytes. That makes it very easy for an ordinary ALU to be bottlenecked by compute and not by memory bandwidth.</d-footnote>
+**TPU 的矩阵乘法真的非常非常快。** 这基本就是它的本职工作，而且做得极好。[TPU v5p](https://cloud.google.com/tpu/docs/v5p#system_architecture) 是目前最强的 TPU 之一，它能做到 `2.5e14` bf16 FLOPs / 秒 / core，或者 `5e14` bf16 FLOPs / 秒 / 芯片。一个 8960 芯片的 pod 合起来就是 4 exaflops / 秒——这个量级已经是世界顶级超算的范畴了，而且 Google 还不止一套。<d-footnote>TPU（尤其是脉动阵列）之所以强，是因为矩阵乘法是少数能用 $O(n^2)$ 字节换来 $O(n^3)$ 计算量的算法之一。这让“普通”ALU 很容易被算力卡住，而不是被内存带宽卡住。</d-footnote>
 
-The diagram above also includes a few other components like SMEM and the scalar unit, which are used for control flow handling and are discussed briefly in <a href="#appendix-a-more-on-tpu-internals">Appendix A</a>, but aren't crucial to understand. On the other hand, HBM is important and fairly simple:
+上面的图里还有一些组件，比如 SMEM 和 scalar unit，它们主要用于控制流处理，会在 <a href="#appendix-a-more-on-tpu-internals">附录 A</a> 里简单提到；不理解它们也不影响大局。反倒是 HBM 很关键，而且也很直观：
 
-* **HBM** (High Bandwidth Memory) is a big chunk of fast memory that stores tensors for use by the TensorCore. HBM usually has capacity on the order of tens of gigabytes (for example, [TPU v5e has 16GiB of HBM](https://cloud.google.com/tpu/docs/v5e#system_architecture)).
+* **HBM**（High Bandwidth Memory，高带宽内存）是一大块高速内存，专门存放 TensorCore 要用的张量。HBM 的容量通常是几十 GB（例如 [TPU v5e 有 16GiB 的 HBM](https://cloud.google.com/tpu/docs/v5e#system_architecture)）。
 
-  * When needed for a computation, tensors are streamed out of HBM through VMEM (see below) into the MXU and the result is written from VMEM back to HBM.
+  * 计算需要某些张量时，数据会从 HBM 经过 VMEM（见下文）流入 MXU，结果再从 VMEM 写回 HBM。
 
-  * The bandwidth between HBM and the TensorCore (through VMEM) is known as "HBM bandwidth” (usually around 1-2TB/sec) and limits how fast computation can be done in memory-bound workloads.
+  * HBM 与 TensorCore（经由 VMEM）之间的带宽叫 “HBM 带宽”（通常在 1–2TB/s 量级）。在内存受限（memory-bound）的 workload 里，它会直接决定你到底能跑多快。
 
-**Generally, all TPU operations are pipelined and overlapped.** To perform a matmul $X \cdot A \to Y$, a TPU would first need to copy chunks of matrices $A$ and $X$ from HBM into VMEM, then load them into the MXU which multiplies chunks of 8x128 (for $X$) and 128x128 (for $A$), then copy the result chunk by chunk back to HBM. To do this efficiently, the matmul is pipelined so the copies to/from VMEM are overlapped with the MXU work. This allows the MXU to continue working instead of waiting on memory transfers, keeping matmuls compute-bound, not memory-bound.
+**总体来说，TPU 上的操作都是流水线化并尽量重叠执行的。** 比如要做一次矩阵乘法 $X \cdot A \to Y$，TPU 会先把矩阵 $A$ 和 $X$ 的一些分块从 HBM 复制进 VMEM，再加载到 MXU，让它计算 $X$ 的 8x128 分块和 $A$ 的 128x128 分块；最后把结果分块写回 HBM。为了高效，matmul 会做成流水线：把 VMEM 的搬运与 MXU 的计算尽量重叠，让 MXU 不用干等内存，尽可能保持“算力受限（FLOPs-bound）”而不是“内存带宽受限”。
 
-Here's an example of how you might perform an elementwise product from HBM:
+下面是一个从 HBM 做逐点乘法的例子：
 
-{% include figure.liquid path="assets/img/pointwise-product.gif" caption="<b>Figure:</b> an animation showing a pointwise product performed on TPU, with bytes loaded from HBM. Note how bytes are streamed out of memory in chunks and partial results are pipelined back without waiting for the full array to be materialized." %}
+{% include figure.liquid path="assets/img/pointwise-product.gif" caption="<b>图：</b> TPU 上做逐点乘法的动画：字节从 HBM 按块流出，局部结果也会流水线式写回，不需要等整个数组都物化出来。" %}
 
-A matmul would look nearly identical except it would load into the MXU instead of the VPU/Vector unit, and the loads and stores would occur in a different order, since the same weight chunk is used for multiple chunks of activations. You can see chunks of data streaming into VMEM, then into the VREGs (vector registers), then into the Vector Unit, then back into VMEM and HBM. As we're about to see, if the load from HBM to VMEM is slower than the FLOPs in the Vector Unit (or MXU), we become "bandwidth bound” since we're starving the VPU or MXU of work.
+matmul 看起来几乎一样，只是它把数据送进 MXU 而不是 VPU/向量单元；而且 load/store 的顺序会不太一样，因为同一块权重会反复用于多个 activation 分块。你会看到数据分块流入 VMEM，再进入 VREG（向量寄存器），再进入向量单元，然后回到 VMEM 和 HBM。接下来你也会看到：一旦 HBM→VMEM 的加载速度慢于向量单元（或 MXU）的算力，你就会变成“带宽受限（bandwidth-bound）”，因为计算单元被“喂不饱”。
 
-<p markdown=1 class="takeaway">**Key takeaway:** TPUs are very simple. They load weights from HBM into VMEM, then from VMEM into a systolic array which can perform around 200 trillion multiply-adds per second. The HBM $\leftrightarrow$ VMEM and VMEM $\leftrightarrow$ systolic array bandwidths set fundamental limits on what computations TPUs can do efficiently.</p>
+<p markdown=1 class="takeaway">**核心结论：**TPU 的抽象其实很简单：从 HBM 把权重搬进 VMEM，再从 VMEM 把数据送进脉动阵列；脉动阵列每秒能做大约 200 万亿次乘加。HBM↔VMEM 与 VMEM↔脉动阵列的带宽，决定了哪些计算能“跑得舒服”。</p>
 
-**VMEM and arithmetic intensity:** VMEM is much smaller than HBM but it has a much higher bandwidth to the MXU. As we saw in [Section 1](../roofline), this means if an algorithm can fit all its inputs/outputs in VMEM, it's much less likely to hit communication bottlenecks. This is particularly helpful when a computation has poor arithmetic intensity: VMEM bandwidth is around 22x higher than HBM bandwidth which means an MXU operation reading from/writing to VMEM requires an arithmetic intensity of only 10-20 to achieve peak FLOPs utilization. That means if we can fit our weights into VMEM instead of HBM, our matrix multiplications can be FLOPs bound at much smaller batch sizes. And it means algorithms that fundamentally have a lower arithmetic intensity can still be efficient. VMEM is just so small this is often a challenge.<d-footnote>We sometimes talk about VMEM prefetching, which refers to loading weights ahead of time in VMEM so we can mask the cost of loading for our matmuls. For instance, in a normal Transformer we can sometimes load our big feed-forward weights into VMEM during attention, which can hide the cost of the weight load if we're memory bandwidth bound. This requires our weights to be small enough or sharded enough to fit a single layer into VMEM with space to spare.</d-footnote>
+**VMEM 与算术强度：** VMEM 虽然比 HBM 小得多，但它给 MXU 的带宽要高得多。结合我们在[第 1 部分](../roofline)讲过的屋顶线（roofline）：如果一个算法能把输入/输出都塞进 VMEM，就更不容易撞上通信瓶颈。尤其当一个计算的算术强度不高时，这一点会非常关键：VMEM 的带宽大约是 HBM 的 22 倍，因此从/向 VMEM 读写的 MXU 操作，只需要 10–20 左右的算术强度就有机会吃满峰值 FLOPs。换句话说：如果能把权重放在 VMEM 而不是 HBM 里，你的矩阵乘法在更小的 batch size 下也能维持算力受限；而一些“天生算术强度更低”的算法也能更高效。唯一的问题是：VMEM 实在太小了，往往很难装下。<d-footnote>有时我们会提 “VMEM 预取（prefetching）”，意思是提前把权重加载到 VMEM 里，用别的计算把加载开销“藏起来”。例如在普通 Transformer 里，我们有时能在 attention 计算期间预加载 feed-forward 的大权重，如果此时正被内存带宽卡住，这就能部分掩盖权重加载的时间。前提是权重要足够小，或者分片得足够细，才能把单层权重放进 VMEM，同时还得留出空间。</d-footnote>
 
 {% include figure.liquid path="assets/img/tpu-bandwidth.png" class="img-fluid" %}
 
-**A TPU chip typically (but not always) consists of two TPU cores which share memory and can be thought of as one large accelerator** with twice the FLOPs (known as a "megacore" configuration). This has been true since TPU v4. Older TPU chips have separate memory and are regarded as two separate accelerators (TPU v3 and older). Inference-optimized chips like the TPU v5e only have one TPU core per chip.
+**一颗 TPU 芯片通常（但并非总是）由两个 TPU core 组成，它们共享内存，可以被当作一个更大的加速器**，峰值 FLOPs 也翻倍（这被称为 “megacore” 配置）。从 TPU v4 开始基本都是这样。更老的 TPU（TPU v3 及更早）两颗 core 各有各的内存，因此通常被视作两个独立加速器。偏推理的芯片（比如 TPU v5e）每颗芯片只有一个 TPU core。
 
 {% include figure.liquid path="assets/img/cores.png" class="img-fluid img-small" %}
 
-**Chips** are arranged in **sets of 4 on a ‘tray'** connected to a **CPU host via PCIe network.** This is the format most readers will be familiar with, 4 chips (8 cores, though usually treated as 4 logical megacores) exposed through Colab or a single TPU-VM. For inference chips like the TPU v5e, we have 2 trays per host, instead of 1, but also only 1 core per chip, giving us 8 chips = 8 cores.<d-footnote>On Cloud TPU VMs, each tray is exposed as part of a separate VM, so there are once again 4 cores visible.</d-footnote>
+**芯片**以 **4 颗一组放在一个 “tray” 上**，并通过 **PCIe** 连接到 **CPU host**。这就是大多数读者最熟悉的形态：4 颗芯片（8 个 core，但通常当作 4 个逻辑 megacore）在 Colab 或单个 TPU-VM 里对外可见。对 TPU v5e 这样的推理芯片，每个 host 有 2 个 tray，但每颗芯片只有 1 个 core，因此是 8 颗芯片 = 8 个 core。<d-footnote>在 Cloud TPU VMs 上，每个 tray 会作为独立 VM 的一部分暴露出来，所以你又会看到“只有 4 个 core”。</d-footnote>
 
 {% include figure.liquid path="assets/img/pcie.png" class="img-fluid" %}
 
-**PCIe bandwidth is limited:** Like the HBM $\leftrightarrow$ VMEM link, the CPU $\leftrightarrow$ HBM PCIe connection has a specific bandwidth that limits how quickly you can load from host memory to HBM or vice-versa. PCIe bandwidth for TPU v4 is 16GB / second each way, for example, so close to 100x slower than HBM. We *can* load/offload data into the host (CPU) RAM, but not very quickly.
+**PCIe 带宽很有限：** 类似 HBM↔VMEM 链路，CPU↔HBM 的 PCIe 连接也有固定带宽，决定了你从 host 内存加载到 HBM（或反过来卸载）到底能有多快。比如 TPU v4 的 PCIe 带宽大约是单向 16GB/s，比 HBM 慢将近 100 倍。你确实可以把数据 offload 到 host（CPU）RAM 里，但速度并不快。
 
-## TPU Networking
+## TPU 的网络互联
 
-**Chips are connected to each other through the ICI network in a Pod**. In older generations (TPU v2 and TPU v3), inference chips (e.g., TPU v5e), and Trillium (TPU v6e), ICI ("inter-chip interconnects”) connects the 4 nearest neighbors (with edge links to form a 2D torus). TPU v4 and TPU v5p are connected to the nearest 6 neighbors (forming a 3D torus). Note these connections do **not** go through their hosts, they are direct links between chips.
+**在一个 pod 里，芯片之间靠 ICI 网络互联。** 在更老的世代（TPU v2/v3）、推理芯片（比如 TPU v5e）以及 Trillium（TPU v6e）上，ICI（inter-chip interconnects，芯片间互联）把每颗芯片与其 4 个最近邻相连（边缘还有 wraparound link，形成 2D 环面）。TPU v4 和 TPU v5p 则与 6 个最近邻相连（形成 3D 环面）。注意：这些链接 **不经过 host**，而是芯片之间的直连。
 
 {% include figure.liquid path="assets/img/ici-wraparound.png" class="img-fluid img-small" %}
 
-The toroidal structure reduces the maximum distance between any two nodes from $N$ to $N / 2$, making communication much faster. TPUs also have a "twisted torus” configuration that wraps the torus in a Mobius-strip like topology to further reduce the average distance between nodes.
+环面结构把任意两点之间的最大距离从 $N$ 降到 $N/2$，通信自然快得多。TPU 还有一种 “twisted torus（扭曲环面）” 配置：把环面用类似莫比乌斯带的方式扭一下，进一步降低平均距离。
 
-**TPU pods (connected by ICI) can get really big:** the maximum pod size (called a **superpod**) is `16x16x16` for TPU v4 and `16x20x28` for TPU v5p. These large pods are composed of reconfigurable cubes of `4x4x4` chips connected by [optical wraparound links](https://arxiv.org/pdf/2208.10041)<d-footnote>The optical switch is simply a reconfigurable connection with the same ICI bandwidth. It just lets us connect cubes while retaining a wraparound link.</d-footnote> that we can reconfigure to connect very large topologies.
+**ICI 互联的 TPU pod 可以非常大：** 最大的 pod 规模（称为 **superpod**）在 TPU v4 上是 `16x16x16`，在 TPU v5p 上是 `16x20x28`。这些大 pod 由可重配置的 `4x4x4` 芯片立方体拼出来，立方体之间通过[光学 wraparound 链路](https://arxiv.org/pdf/2208.10041)<d-footnote>光学交换机本质上就是一种可重配置的连接，其带宽与 ICI 相同；它的作用是让你在连接多个立方体时仍能保留 wraparound link。</d-footnote>互联，你可以通过重配置把它们拼成更大的拓扑。
 
 {% include figure.liquid path="assets/img/tpu-rack.png" class="img-fluid" %}
 
-Smaller topologies (e.g. `2x2x1`, `2x2x2`) can also be requested, albeit with no wraparounds. This is an important caveat, since it typically doubles the time of most communication. Any multiple of a full cube (e.g. `4x4x4` or `4x4x8`) will have wraparounds provided by the optical switches.<d-footnote>Note that a `2x2x4` won't have any wraparounds since they are provided by the optical switches which are only available on a full cube. A TPU v5e 8x16 _will_ have a wraparound on the longer axis, however, since it doesn't use reconfigurable optical networking.</d-footnote>
+你也可以申请更小的拓扑（比如 `2x2x1`、`2x2x2`），只是这些配置通常没有 wraparound。这个点很重要：没有 wraparound 时，大部分通信的耗时往往会接近翻倍。只要拓扑是完整立方体的倍数（比如 `4x4x4` 或 `4x4x8`），光学交换机就能提供 wraparound。<d-footnote>比如 `2x2x4` 并不会有 wraparound，因为 wraparound 来自光学交换机，而它只在完整立方体上可用。但 TPU v5e 的 8x16 会在长轴上有 wraparound，因为它不依赖可重配置的光学网络。</d-footnote>
 
 {% include figure.liquid path="assets/img/subslices.png" class="img-fluid" %}
 
-TPU v5e and Trillium pods consist of a single `16x16` 2D torus with wraparounds along any axis of size 16 (meaning an `8x16` has a wraparound on the long axis). TPUs v5e and v6e (Trillium) cannot expand beyond a 16x16 torus but pods can still communicate with each other over standard data-center networking (DCN), which connects TPU hosts to each other. Again, smaller topologies can be requested without wraps on dims $<16$.
+TPU v5e 与 Trillium pod 是单个 `16x16` 的 2D 环面：任何维度只要是 16，就会有 wraparound（所以 `8x16` 会在长轴上 wrap）。TPU v5e 与 v6e（Trillium）不能扩展到超过 16x16 的环面，但不同 pod 之间仍可以通过标准数据中心网络（DCN）通信，DCN 连接的是各个 TPU host。再次强调：维度小于 16 的拓扑可以申请，但不会有 wraparound。
 
 {% include figure.liquid path="assets/img/more-subslices.png" class="img-fluid" %}
 
-**This nearest-neighbor connectivity is a key difference between TPUs and GPUs**. GPUs are connected with a hierarchy of switches that approximate a point-to-point connection between every GPU, rather than using local connections like a TPU. Typically, GPUs within a node (8 GPUs for H100 or as many as 72 for B200 NVL72) are directly connected, while larger topologies require O(log(N)) hops between each GPU. On the one hand, that means GPUs can send arbitrary data within a small number of hops. On the other hand, TPUs are dramatically cheaper (since NVLink switches are expensive), simpler to wire together, and can scale to much larger topologies because the number of links per device and the bandwidth per device is constant. Read more [here](../gpus#networking).
+**这种“最近邻互联”是 TPU 和 GPU 的关键差异之一。** GPU 通过一层层交换机互联，尽量逼近“任意 GPU 之间都像点对点直连”的效果，而不是像 TPU 一样只做局部连接。通常同一节点内的 GPU（H100 是 8 张，B200 NVL72 甚至能到 72 张）会直接互联；更大的拓扑则需要每对 GPU 之间走 $O(\log(N))$ 次 hop。这样做的好处是：GPU 在少量 hop 内就能把数据发到任意目标；坏处是：NVLink 交换机很贵、布线复杂，而且随着规模变大更难扩展。TPU 的链路数与每设备带宽基本是常数，因此更便宜、更简单，也更容易扩展到更大的拓扑。更多见[这里](../gpus#networking)。
 
-**ICI is very fast relative to DCN, but is still slower than HBM bandwidth.** For instance, a [TPU v5p](https://cloud.google.com/tpu/docs/v5p#system_architecture) has:
+**ICI 相对 DCN 非常快，但仍然比 HBM 带宽慢。** 例如 [TPU v5p](https://cloud.google.com/tpu/docs/v5p#system_architecture) 的指标大致是：
 
-* `2.8e12` bytes/s (2.8 TB/s) of HBM bandwidth per chip.
-* `9e10` bytes/s (90 GB/s) of ICI bandwidth per axis, with 3 axes per chip.<d-footnote>The page above lists 100 GB/s of bandwidth, which is slightly different from what's listed here. TPU ICI links have slightly different bandwidths depending on the operation being performed. You can generally use the numbers in this doc without worry.</d-footnote>
-* `6.25e9` bytes/s (6.25 GB/s) of DCN (egress) bandwidth per TPU (via 1-2 NICs on each host).<d-footnote>TPU v6e has 12.5e9 bytes/s and v5e has 3.125e9 bytes/s.</d-footnote>
+* 每颗芯片的 HBM 带宽：`2.8e12` bytes/s（2.8 TB/s）。
+* 每个轴的 ICI 带宽：`9e10` bytes/s（90 GB/s），每颗芯片有 3 个轴。<d-footnote>上面页面标的是 100 GB/s，与这里略有差异。ICI 链路的带宽会因具体操作而稍有不同；通常直接用本文数字就足够。</d-footnote>
+* 每颗 TPU 的 DCN（出方向）带宽：`6.25e9` bytes/s（6.25 GB/s），通过每个 host 上的 1–2 个 NIC。<d-footnote>TPU v6e 是 12.5e9 bytes/s，v5e 是 3.125e9 bytes/s。</d-footnote>
 
-This means that when we split models across multiple chips, we need to be careful to avoid bottlenecking the MXU with slower cross-device communication.
+这意味着：当我们把模型切到多颗芯片上时，得小心别让较慢的跨设备通信把 MXU 卡死。
 
-**Multi-slice training:** A set of ICI-connected TPUs is called a **slice**. Different slices can be connected between each other using DCN, for instance to link slices on different pods. Since DCN is a much slower connection than ICI, we should try to limit how much our computation has to wait for data from DCN. DCN is host-to-host, so to transfer buffers from TPU to TPU over DCN, we first need to transfer over PCIe to the host, then egress over the network, then ingress over the target host network, then over PCIe into HBM.
+**多 slice 训练：** 一组通过 ICI 互联的 TPU 叫一个 **slice**。不同 slice 之间可以用 DCN 互联（例如连接不同 pod 上的 slice）。由于 DCN 比 ICI 慢很多，我们应该尽量减少“等 DCN 数据”的时间。并且 DCN 是 host-to-host 的：要把 buffer 通过 DCN 从 TPU 发到 TPU，通常需要先经 PCIe 把数据搬到 host，再从 host 出网（egress），再在目标 host 入网（ingress），最后再经 PCIe 写进目标 TPU 的 HBM。
 
-## Key Takeaways
+## 核心要点
 
-* TPUs are simple and can in most cases be thought of as a matrix multiply unit connected to memory (super fast), other chips over ICI (rather fast), and the rest of the datacenter over DCN (somewhat fast).
+* TPU 很“直给”：大多数情况下，你可以把它看成一个矩阵乘法单元连接着内存（超级快），再连接着 ICI 上的其他芯片（挺快），以及通过 DCN 连着整个数据中心（还算快）。
 
-* Communication is limited by our various network bandwidths in order of speed:
-  * HBM bandwidth: Between a TensorCore and its associated HBM.
-  * ICI bandwidth: Between a TPU chip and its nearest 4 or 6 neighbors.
-  * PCIe bandwidth: Between a CPU host and its associated tray(s) of chips.
-  * DCN bandwidth: Between multiple CPU hosts, typically hosts not connected by ICI.
+* 通信速度取决于几条链路带宽，按快到慢大致是：
+  * HBM 带宽：TensorCore 与它对应的 HBM 之间。
+  * ICI 带宽：TPU 芯片与其 4 个或 6 个最近邻之间。
+  * PCIe 带宽：CPU host 与它挂载的一托盘芯片之间。
+  * DCN 带宽：多个 CPU host 之间（通常指没有 ICI 直连的 host）。
 
-* **Within a slice, TPUs are only connected to their nearest neighbors via ICI.** This means communication over ICI between distant chips in a slice needs to hop over the intervening chips first.
+* **在一个 slice 内，TPU 只通过 ICI 与最近邻相连。** 因此 slice 内两颗距离较远的芯片要通信，数据必须先在中间芯片上逐跳转发。
 
-* **Weight matrices need to be padded to at least size 128** (256 on TPU v6e) in both dimensions to fill up the MXU (in fact, smaller axes are padded to 128).
+* **权重矩阵两维通常都要 pad 到至少 128**（TPU v6e 上是 256）才能把 MXU 填满（实际上更小的维度也会 pad 到 128）。
 
-* **Lower precision matrix multiplication tends to be faster.** TPUs can do int8 or int4 FLOPs roughly 2x/4x faster than bfloat16 FLOPs for generations that support it. VPU operations are still performed in fp32.
+* **精度越低，矩阵乘法通常越快。** 在支持的世代上，TPU 的 int8 或 int4 FLOPs 通常能比 bfloat16 快大约 2 倍/4 倍；但 VPU 的运算仍然是 fp32。
 
-* To avoid bottlenecking the TPU compute unit, we need to **make sure the amount of communication across each channel is proportional to its speed**.
+* 想避免 TPU 的计算单元被通信拖慢，一个经验法则是：**让每条通道上的通信量大致与它的速度成比例**。
 
-### TPU specs
+### TPU 参数
 
-Here are some specific numbers for our chips:
+下面是一些芯片的具体数字：
 
-| Model                                      | Pod size | Host size | HBM capacity/chip | HBM BW/chip (bytes/s) | FLOPs/s/chip (bf16) | FLOPs/s/chip (int8) |
-| :----------------------------------------- | :------: | :-------: | :---------------: | :-------------------: | :-----------------: | :-----------------: |
-| <span class="nowrap-header">TPU v3</span>  |  32x32   |    4x2    |       32GB        |        9.0e11         |       1.4e14        |       1.4e14        |
-| <span class="nowrap-header">TPU v4p</span> | 16x16x16 |   2x2x1   |       32GB        |        1.2e12         |       2.75e14       |       2.75e14       |
-| <span class="nowrap-header">TPU v5p</span> | 16x20x28 |   2x2x1   |       96GB        |        2.8e12         |       4.59e14       |       9.18e14       |
-| <span class="nowrap-header">TPU v5e</span> |  16x16   |    4x2    |       16GB        |        8.1e11         |       1.97e14       |       3.94e14       |
-| <span class="nowrap-header">TPU v6e</span> |  16x16   |    4x2    |       32GB        |        1.6e12         |       9.20e14       |       1.84e15       |
+| 型号                                       | Pod 规模 | Host 拓扑 | HBM 容量/芯片 | HBM 带宽/芯片（bytes/s） | FLOPs/s/芯片（bf16） | FLOPs/s/芯片（int8） |
+| :----------------------------------------- | :------: | :-------: | :------------: | :----------------------: | :------------------: | :------------------: |
+| <span class="nowrap-header">TPU v3</span>  |  32x32   |    4x2    |      32GB      |          9.0e11          |        1.4e14        |        1.4e14        |
+| <span class="nowrap-header">TPU v4p</span> | 16x16x16 |   2x2x1   |      32GB      |          1.2e12          |       2.75e14        |       2.75e14        |
+| <span class="nowrap-header">TPU v5p</span> | 16x20x28 |   2x2x1   |      96GB      |          2.8e12          |       4.59e14        |       9.18e14        |
+| <span class="nowrap-header">TPU v5e</span> |  16x16   |    4x2    |      16GB      |          8.1e11          |       1.97e14        |       3.94e14        |
+| <span class="nowrap-header">TPU v6e</span> |  16x16   |    4x2    |      32GB      |          1.6e12          |       9.20e14        |       1.84e15        |
 
-Host size refers to the topology of TPUs connected to a single host (e.g. TPU v5e has a single CPU host connected to 8 TPUs in a 4x2 topology). Here are interconnect figures:
+这里的 Host 拓扑指的是“连接到同一个 host 的 TPU 布局”（例如 TPU v5e：一个 CPU host 通过 4x2 拓扑连接 8 颗 TPU）。互联数据如下：
 
-| Model       | ICI BW/link (one-way, bytes/s) | ICI BW/link (bidi, bytes/s) |
-| :---------- | :----------------------------: | :-------------------------: |
-| **TPU v3**  |              1e11              |            2e11             |
-| **TPU v4p** |             4.5e10             |            9e10             |
-| **TPU v5p** |              9e10              |           1.8e11            |
-| **TPU v5e** |             4.5e10             |            9e10             |
-| **TPU v6e** |              9e10              |           1.8e11            |
+| 型号        | ICI 带宽/链路（单向，bytes/s） | ICI 带宽/链路（双向合计，bytes/s） |
+| :---------- | :----------------------------: | :-------------------------------: |
+| **TPU v3**  |              1e11              |               2e11                |
+| **TPU v4p** |             4.5e10             |               9e10                |
+| **TPU v5p** |              9e10              |              1.8e11               |
+| **TPU v5e** |             4.5e10             |               9e10                |
+| **TPU v6e** |              9e10              |              1.8e11               |
 
-We include both one-way (unidirectional) bandwidth and bidi (bidirectional) bandwidth since unidirectional bandwidth is more true to the hardware but bidirectional bandwidth occurs more often in equations involving a full ring.<d-footnote>By bidi (bidirectional) bandwidth we mean the total bytes that can be sent along a single link in both directions, or equally, the total number of outgoing bytes from a single TPU along a particular axis, assuming we can use both links efficiently. This is true when we have a functioning ring, AKA when we have a wraparound connection on the particular axis. This occurs on inference chips when we have a full 16 axis, or on training chips (v*p) when we have an axis which is a multiple of 4. We prefer to use the bidirectional bandwidth because it appears frequently in calculations involving bidirectional comms.</d-footnote>
+之所以同时列出单向带宽与双向带宽（bidi），是因为单向带宽更贴近硬件本身，但在很多“完整 ring”的公式里更常出现双向带宽。<d-footnote>这里的双向（bidirectional）带宽指的是：一条链路在两个方向上同时发送时，单位时间能发送的总字节数；等价地，也可以理解成在某个轴上，一个 TPU 的总出向字节数（假设两条链路都能被高效利用）。这通常要求该轴上存在一个闭环（ring），也就是有 wraparound link。比如推理芯片（当某个轴完整到 16）或训练芯片（v*p，当某个轴是 4 的倍数）就会满足。我们倾向用双向带宽，因为它在涉及双向通信的计算里更常见。</d-footnote>
 
-PCIe bandwidth is typically around `1.6e10` bytes / second per TPU (`3.2e10` for TPU v6e), while DCN bandwidth is typically around `6.25e9` bytes / second per TPU (`12.5e9` for TPU v6e and `3.125e9` for TPU v5e).
+PCIe 带宽通常在每颗 TPU `1.6e10` bytes/s 左右（TPU v6e 是 `3.2e10`），而 DCN 带宽通常在每颗 TPU `6.25e9` bytes/s 左右（TPU v6e 是 `12.5e9`，TPU v5e 是 `3.125e9`）。
 
-## Worked Problems
+## 练习题
 
-These numbers are a little dry, but they let you make basic roofline estimates for model performance. Let's work a few problems to explain why this is useful. You'll see more examples in Part 3.
+这些数字看起来有点“干”，但它们能让你做一些基本的屋顶线估算，从而快速判断模型性能大概会被什么卡住。我们做几道题来体会一下；在第 3 部分你还会看到更多例子。
 
-**Question 1 [bounding LLM latency]:** Say you want to sample from a 200B parameter model in bf16 that's split across 32 TPU v4p. How long would it take to load all the parameters from HBM into the systolic array? *Hint: use the numbers above.*
+**问题 1（给 LLM 延迟做下界）：** 假设你要从一个 200B 参数、bf16 的模型里采样，模型分在 32 个 TPU v4p 上。把全部参数从 HBM 喂进脉动阵列，最少要多久？*提示：用上面的数字。*
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** We're loading `sizeof(bf16) * 200e9 = 400e9` bytes on 32 chips, meaning 12.5e9 bytes / chip, each with an HBM bandwidth of 1.23e12. So the load takes around 10ms.
+**答案：** 我们要加载 `sizeof(bf16) * 200e9 = 400e9` 字节，分到 32 颗芯片上就是每颗 `12.5e9` 字节。TPU v4p 的 HBM 带宽是 `1.23e12`，所以加载大约需要 10ms。
 
-That's pretty cool, because *that's a reasonable lower bound on the latency of sampling* from the model. Each sampling step needs to load all parameters from HBM, so it cannot take less than 10 ms. In practice, at small batch sizes, this is close to being achievable.
-
-{% enddetails %}
-
-**Question 2 [TPU details]:** Consider a full TPU v5e pod. How many total CPU hosts are there? How many TPU TensorCores? What is the total FLOPs/s for the whole pod? What is the total HBM? Do the same exercise for TPU v5p pod.
-
-{% details Click here for the answer. %}
-
-**Answer:** For TPU v5e, each pod is `16x16` and each host is a 4x2 slice, so we have `16*16 / 8 = 32` hosts. For TPU v5e, each TPU has only one core, so we have 256 TensorCores. The total FLOPs/s is `16*16*2e14 = 5.1e16` in bfloat16. Each chip has 16GB of HBM, so that's `256 * 16 = 4TB` of memory.
-
-For a full TPU v5p pod, we have `16x20x28` chips and each host is 2x2x1, so we have `(16*20*28) / (2*2) = 2,240` hosts. For TPU v5p, each TPU has two TensorCores, so we have `8960 * 2 = 17,920` cores. The total FLOPs/s is `8960 * 4.5e14 = 4e18` in bfloat16. Each chip has 96GB of HBM, so that's `8960 * 96 = 860TB` of memory.
+这很酷，因为它给“采样一步”的延迟提供了一个相当合理的下界：每一步采样都得把所有参数从 HBM 读一遍，因此不可能比 10ms 更快。实际中，在小 batch 的情况下，这个下界甚至接近可达。
 
 {% enddetails %}
 
-**Question 3 [PCIe operational intensity]:** Imagine we're forced to store a big weight matrix $A$ of type $\text{bfloat16}[D, F]$, and a batch of activations $x$ of type $\text{bfloat16}[B, D]$ in host DRAM and want to do a matrix multiplication on them. This is running on a single host, and we're using a single TPU v6e chip attached to it. You can assume $B \ll D$, and $F = 4D$ (we'll see in future chapters why these are reasonable assumptions). What is the smallest batch size $B$ we need to remain FLOPs bound over PCIe? Assume PCIe bandwidth of 1.5e10 bytes / second.
+**问题 2（TPU pod 速算）：** 考虑一个完整的 TPU v5e pod。它总共有多少个 CPU host？多少个 TPU TensorCore？整个 pod 的总 FLOPs/s 是多少？总 HBM 是多少？对 TPU v5p pod 也做一遍同样的计算。
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** We have to perform $2BDF$ floating point operations, and each chip can perform `9.2e14` floating point operations per second. This then requires $2BDF / 9.2e14$ seconds to perform. We have to load $2DF + 2BD$ bytes from DRAM, and write $2BF$ bytes back to it. We are bottlenecked by PCIe transfer speeds, so we need $2 \cdot (BD + DF + BF) / 1.5e10$ seconds to transfer data to and from the TPU. Since we want computation to take longer than weight loading, assuming we can overlap all weight loading with computation, we want $2BDF / 9.2e14 > 2 \cdot (BD + DF + BF) / 1.5e10$. We can simplify this using our assumptions that $B \ll D$, and $F = 4D$, to get
+**答案：** 对 TPU v5e：pod 是 `16x16`，每个 host 是 4x2（8 颗 TPU），所以总 host 数是 `16*16 / 8 = 32`。TPU v5e 每颗 TPU 只有一个 core，因此总 TensorCore 数是 256。总 FLOPs/s 是 `16*16*2e14 = 5.1e16`（bfloat16）。每颗芯片 16GB HBM，所以总内存是 `256 * 16 = 4TB`。
+
+对完整的 TPU v5p pod：pod 是 `16x20x28`，每个 host 是 2x2x1，因此总 host 数是 `(16*20*28) / (2*2) = 2,240`。TPU v5p 每颗芯片有两个 TensorCore，因此总 core 数是 `8960 * 2 = 17,920`。总 FLOPs/s 是 `8960 * 4.5e14 = 4e18`（bfloat16）。每颗芯片 96GB HBM，所以总内存是 `8960 * 96 = 860TB`。
+
+{% enddetails %}
+
+**问题 3（PCIe 算术强度）：** 假设我们被迫把一个大权重矩阵 $A$（类型为 $\text{bfloat16}[D, F]$）以及一批激活 $x$（类型为 $\text{bfloat16}[B, D]$）都存放在 host DRAM 里，并且想在它们上面做一次矩阵乘法。这个计算运行在单个 host 上，host 只挂了一颗 TPU v6e。你可以假设 $B \ll D$，并且 $F = 4D$（后面章节会解释这是为什么）。要让这次计算在 PCIe 这条链路上仍然是“算力受限”（而不是被 PCIe 带宽卡住），最小 batch size $B$ 至少要多大？假设 PCIe 带宽是 1.5e10 bytes / second。
+
+{% details 点此查看答案 %}
+
+**答案：** 我们需要做 $2BDF$ 次浮点运算；每颗芯片算力是 `9.2e14` FLOPs/s，因此计算耗时大约是 $2BDF / 9.2e14$ 秒。我们要从 DRAM 读入 $2DF + 2BD$ 字节，并写回 $2BF$ 字节。由于瓶颈在 PCIe 传输，我们传输耗时大约是 $2 \cdot (BD + DF + BF) / 1.5e10$ 秒。为了让计算耗时大于权重加载耗时（假设我们能把所有权重加载与计算完全重叠），我们希望
+
+$$\frac{2BDF}{9.2e14} > \frac{2 \cdot (BD + DF + BF)}{1.5e10}.$$
+
+利用 $B \ll D$ 和 $F = 4D$，可化简为
 
 $$\frac{8BD^2}{9.2 \times 10^{14}} > \frac{8D^2}{1.5 \times 10^{10}}$$
 
-or
+也就是
 
-$$B > \frac{9.2 \times 10^{14}}{1.5 \times 10^{10}} \simeq 61{,}000$$
-
-{% enddetails %}
-
-**Question 4 [general matmul latency]:** Let's say we want to multiply a weight matrix int8[16384, 4096] by an activation matrix of size int8[B, 4096] where B is some unknown batch size. Let's say we're on 1 TPU v5e to start.
-
-1. How long will this multiplication take as a function of B? *Hint: it may help to calculate how long it will take to load the arrays from HBM and how long the multiplication will actually take. Which is bottlenecking you?*
-2. What if we wanted to run this operation out of VMEM? How long would it take as a function of B?
-
-{% details Click here for the answer. %}
-
-**Answer:** (1) The number of floating point operations we need to perform is $2 \cdot 4096 \cdot 16384 \cdot B = 1.3 \times 10^{8} \cdot B$. So $T_{\text{math}} = (1.3 \times 10^{8} \cdot B) / 3.94 \times 10^{14}$ seconds. We need to load $16384 \cdot 4096 + 4096 \cdot B$ bytes from HBM to VMEM, and write back $16384 \cdot B$ bytes from VMEM to HBM. This means $T_{\text{comms}} = (6.7 \times 10^{7} + 2 \times 10^{4} \cdot B) / 8.1 \times 10^{11}$ seconds. Assuming as much overlap of communication and computation as possible, the whole multiplication will take approximately
-
-$$\max\{T_{\text{math}}, T_{\text{comms}}\} = \max\left\{ \frac{6.7 \times 10^{7} + 2 \times 10^{4} \cdot B}{8.1 \times 10^{11}}, \frac{1.3 \times 10^{8} \cdot B}{3.94 \times 10^{14}} \right\}$$
-
-We'll be FLOPs-bound when $\frac{6.7 \times 10^{7} + 2 \times 10^{4} \cdot B}{8.1 \times 10^{11}} < \frac{1.3 \times 10^{8} \cdot B}{3.94 \times 10^{14}}$, or equivalently, $B > 271$. This is slightly larger than the 240 number we derive below because we factor in the full impact of $D$ and $F$.
-
-(2) If instead we are loading from VMEM, let's consider VMEM bandwidth to the MXU as 22 times the HBM $\leftrightarrow$ VMEM bandwidth. This turns our data loading denominator from 8.1e11 to 1.78e13, and we get $B > 11$. Note that in practice, we cannot dedicate all of our VMEM bandwidth to loading $W$, so in practice it will be closer to 20.
+$$B > \frac{9.2 \times 10^{14}}{1.5 \times 10^{10}} \simeq 61{,}000.$$
 
 {% enddetails %}
 
-**Question 5 [ICI bandwidth]:** Let's say we have a TPU v5e `4x4` slice. Let's say we want to send an array of type `bfloat16[8, 128, 8192]` from `TPU{0,0}` to `TPU{3, 3}`. Let's say the per-hop latency for TPU v5e is $1\mu s$.
+**问题 4（一般 matmul 的延迟）：** 假设我们要把一个 int8 的权重矩阵 int8[16384, 4096] 乘上一个激活矩阵 int8[B, 4096]，其中 B 是未知的 batch size。先从 1 颗 TPU v5e 开始考虑：
 
-1. How soon will the first byte arrive at its destination?
-2. How long will the total transfer take?
+1. 这个乘法作为 B 的函数，大概需要多久？*提示：可以分别估算从 HBM load 的时间与实际乘法的时间，看看谁在卡你。*
+2. 如果我们把这个操作改成从 VMEM 跑（权重与激活都在 VMEM），又会作为 B 的函数需要多久？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** In a TPU v5e we have 2D connectivity. Because we have only a `4x4` slice (with no axes of size 16), we have no wraparound connections. Thus there are two ports from which our target chip can receive data, and likewise two ports from which our source chip can send data. The amount of data we have to transfer is `2 * 8 * 128 * 8192 = 1.7e7` bytes. We can transfer from both ports simultaneously (i.e. send half the array right and half down), so we get `2 * 4.5e10 = 9e10` bytes transferred per second, which means it'll take about `1.7e7 / 9e10 = 188us` to transfer the whole array through (assuming we're bandwidth bound). In a `4x4` slice, we have six hops between chips $(0, 0)$ and $(3, 3)$, since there are no wraparound links for axes with fewer than 16 chips. Since the latency of each hop is about $1\mu s$, the first byte will arrive in about`6us` and the total transfer will take `188us`.
+**答案：**（1）需要做的浮点运算次数是 $2 \cdot 4096 \cdot 16384 \cdot B = 1.3 \times 10^{8} \cdot B$。因此 $T_{\text{math}} = (1.3 \times 10^{8} \cdot B) / 3.94 \times 10^{14}$ 秒。我们需要把 $16384 \cdot 4096 + 4096 \cdot B$ 字节从 HBM 搬到 VMEM，并把 $16384 \cdot B$ 字节从 VMEM 写回 HBM，因此 $T_{\text{comms}} = (6.7 \times 10^{7} + 2 \times 10^{4} \cdot B) / 8.1 \times 10^{11}$ 秒。假设通信与计算能尽可能重叠，那么总耗时近似是
 
-{% enddetails %}
+$$\max\{T_{\text{math}}, T_{\text{comms}}\} = \max\left\{ \frac{6.7 \times 10^{7} + 2 \times 10^{4} \cdot B}{8.1 \times 10^{11}}, \frac{1.3 \times 10^{8} \cdot B}{3.94 \times 10^{14}} \right\}.$$
 
-**Question 6 [pulling it all together, hard]:** Imagine you have a big matrix **A**: `int8[128 * 1024, 128 * 1024]` sharded evenly across a TPU v5e 4x4 slice but offloaded to host DRAM on each chip. Let's say you want to copy the entire array to TPU{0, 0} and multiply it by a vector `bf16[8, 128 * 1024]`. How long will this take? *Hint: use the numbers above.*
+当 $\frac{6.7 \times 10^{7} + 2 \times 10^{4} \cdot B}{8.1 \times 10^{11}} < \frac{1.3 \times 10^{8} \cdot B}{3.94 \times 10^{14}}$ 时，我们会是算力受限；等价地就是 $B > 271$。这比我们在后面推导的 240 略大一点，因为这里把 $D$ 与 $F$ 的影响都完整算进去了。
 
-{% details Click here for the answer. %}
-
-**Answer:** Let's start by outlining the operations we have to perform. Our array is about 16GB. From the table above, a TPU v5e host has a 4x2 topology, so a 4x4 has 2 hosts. Thus, since our array is evenly sharded, each host effectively contains a chunk of 1/2 of the array, or 8GB. We need to copy these chunks all to TPU{0,0}, which gives us two options:
-
-1. We can copy over DCN and then load the entire unsharded array over PCIe into HBM.
-2. We can load our sharded arrays onto their corresponding TPUs, then perform a gather over ICI, then perform the matmul on TPU{0,0}.
-
-It should be clear that option (2) is better. DCN is slow compared to ICI and we'd much prefer to load a big array over many PCIe links rather than just a few (the 8 on host 0). Here's a diagram of part of the system. As described above, note that TPUs are connected to their neighbors by ICI (even across hosts), all TPUs are connected to their host CPU (via PCIe), and hosts are connected by DCN.
-
-{% include figure.liquid path="assets/img/challenge-problem.png" class="img-fluid img-small" caption="Each chip actually has its own PCIe link to its host, though for clarity only one is shown here." %}
-
-Now let's work through how long each piece will take:
-
-1. **PCIe load**: we're loading chunks of 16GB over 16 PCIe links, each of which has `1.5e10` bytes/second bandwidth. Thus this will take about 66ms.
-
-2. **ICI copy:** each TPU now has 16GB / 16 = 1GB of our array. Our ICI bandwidth is 9e10 bytes/second per link *bidirectional*, and you'll notice from the above diagram that only 2 of the 4 ICI links on the TPU v5e are in use in this topology for TPU{0,0}. Since TPU{0,0} needs to receive a total of 15GB along 2 axes at `4.5e10` bytes/s/link, we can lower bound the time by `15e9 / (4.5e10 * 2) = 167ms`. In practice this probably isn't achievable because the load is very uneven, but it's probably within a factor of 2. As you'll see in Section 3, performing a full AllGather would also take roughly `16e9 / (4.5e10 * 2)`, so this is close to optimal.
-
-3. **HBM $\rightarrow$ MXU load:** to perform our final matmul, we need to load these 16e9 bytes plus the bf16[8, 128 \* 1024] array (another 2MB, so negligible) over HBM bandwidth into the MXU, which will take `16e9 / 8.1e11 = 19ms`.
-
-4. **FLOPs:** we're performing a total of $$2 \cdot 8 \cdot 128 \cdot 1024 \cdot 128 \cdot 1024 = 2.7 \times 10^{11}$$ FLOPs, and since we can perform `1.97e14` bf16 FLOPs/s, we get 1.3ms.
-
-An upper bound for the total time is the sum of all of these times, but since the TPU can typically overlap these operations, we can think of this as a pipelining problem that's bottlenecked by the slowest piece. Assuming that's true, then the answer is at least 167ms, likely closer to 200ms with imperfect overlapping.
+（2）如果改成从 VMEM 读取，我们粗略认为 VMEM→MXU 的带宽是 HBM↔VMEM 的 22 倍。于是数据加载的分母从 8.1e11 变成 1.78e13，得到 $B > 11$。注意实际中我们不可能把全部 VMEM 带宽都用于加载 $W$，所以更现实的数字会接近 20。
 
 {% enddetails %}
 
-<h3 markdown=1 class="next-section">That's it for Part 2! For Part 3, covering partitioning and cross-TPU communication, [click here](../sharding).</h3>
+**问题 5（ICI 带宽）：** 假设我们有一个 TPU v5e `4x4` slice，要把一个 `bfloat16[8, 128, 8192]` 的数组从 `TPU{0,0}` 发送到 `TPU{3, 3}`。并且 TPU v5e 每 hop 的延迟是 $1\mu s$。
 
-## Appendix
+1. 最早什么时候第一字节能到达目的地？
+2. 整个传输总共要多久？
 
-### Appendix A: More on TPU internals
+{% details 点此查看答案 %}
 
-Here we'll dive more deeply into the internal operations of a TPU. Unless otherwise noted, we'll provide specs for a TPU v5p.
+**答案：** TPU v5e 是 2D 互联。因为 slice 只有 `4x4`（没有任何一条轴是 16），所以没有 wraparound。于是目标芯片有两个端口能接收数据，源芯片也有两个端口能发送数据。我们需要传输的数据量是 `2 * 8 * 128 * 8192 = 1.7e7` 字节。我们可以同时从两个端口传（例如一半向右、一半向下），因此等效带宽是 `2 * 4.5e10 = 9e10` bytes/s，传完整个数组大约需要 `1.7e7 / 9e10 = 188us`（假设受限于带宽）。在 `4x4` slice 里，从 $(0,0)$ 到 $(3,3)$ 需要 6 次 hop（因为维度小于 16 时没有 wraparound）。每 hop 延迟是 $1\mu s$，所以第一字节大约 `6us` 到达；总传输时间是 `188us`。
+
+{% enddetails %}
+
+**问题 6（整合题，有点难）：** 假设你有一个大矩阵 **A**：`int8[128 * 1024, 128 * 1024]`，它被均匀分片在一个 TPU v5e 4x4 slice 上，但每颗芯片都把自己的分片 offload 到各自 host 的 DRAM。现在你想把整个矩阵拷到 TPU{0,0} 上，然后把它乘上一个向量 `bf16[8, 128 * 1024]`。这个过程大概需要多久？*提示：用上面的数字。*
+
+{% details 点此查看答案 %}
+
+**答案：** 我们先把要做的事拆开。这个矩阵大约 16GB。根据上面的表，TPU v5e 的 host 拓扑是 4x2，所以一个 4x4 slice 一共是 2 个 host。矩阵均匀分片，因此每个 host 实际上持有矩阵的一半，也就是 8GB。我们要把这些分片都搬到 TPU{0,0}，大致有两个选择：
+
+1. 先走 DCN 把数据搬过来，再用 PCIe 把完整的未分片矩阵装进 HBM；
+2. 先把分片通过各自的 PCIe 链路加载到对应 TPU，再在 ICI 上做一次 gather，把数据聚到 TPU{0,0}，最后在 TPU{0,0} 上做 matmul。
+
+显然（2）更好：DCN 相比 ICI 太慢了，而且我们更愿意利用多条 PCIe 链路并行加载，而不是只靠少数几条（比如 host 0 上的 8 条）。下面是系统的一部分示意图。注意：TPU 通过 ICI 与邻居相连（跨 host 也一样），每颗 TPU 通过 PCIe 接到它的 host CPU，而 host 之间则通过 DCN 互联。
+
+{% include figure.liquid path="assets/img/challenge-problem.png" class="img-fluid img-small" caption="实际上每颗芯片都有一条独立的 PCIe 链路连到它的 host；为了清晰，这里只画了一条。" %}
+
+现在我们逐块估算耗时：
+
+1. **PCIe 加载**：我们要把 16GB 分别通过 16 条 PCIe 链路加载，每条链路带宽 `1.5e10` bytes/s，因此大约需要 66ms。
+
+2. **ICI 拷贝**：此时每颗 TPU 有 `16GB / 16 = 1GB` 的数据。ICI 双向带宽是每条链路 `9e10` bytes/s；从上图可见，在这个拓扑下，TPU{0,0} 的 4 条 ICI 链路里只有 2 条在发挥作用。TPU{0,0} 需要沿着 2 个轴接收总共 15GB 的数据，每条链路单向带宽是 `4.5e10`，因此一个下界是 `15e9 / (4.5e10 * 2) = 167ms`。实际可能达不到，因为负载非常不均匀，但大概率在 2 倍以内。你会在第 3 部分看到：完整做一次 AllGather 的时间也大致是 `16e9 / (4.5e10 * 2)`，因此这个下界已经接近最优。
+
+3. **HBM → MXU 加载**：最后做 matmul 时，需要把这 16e9 字节（再加上 bf16[8, 128 * 1024] 向量，约 2MB，可忽略）通过 HBM 带宽送进 MXU，耗时 `16e9 / 8.1e11 = 19ms`。
+
+4. **FLOPs**：总 FLOPs 是
+
+$$2 \cdot 8 \cdot 128 \cdot 1024 \cdot 128 \cdot 1024 = 2.7 \times 10^{11}.$$
+
+TPU v5e 的 bf16 算力是 `1.97e14` FLOPs/s，因此计算耗时约 1.3ms。
+
+把这些时间直接相加是一个上界；但由于 TPU 往往能把这些步骤重叠执行，你也可以把它当成一个流水线问题，整体受限于最慢的一段。若如此，则答案至少是 167ms；考虑到重叠不完美，更现实可能接近 200ms。
+
+{% enddetails %}
+
+<h3 markdown=1 class="next-section">第 2 部分就到这里！第 3 部分会讲分片与跨 TPU 通信，[点这里](../sharding)。</h3>
+
+## 附录
+
+### 附录 A：TPU 内部细节补充 {#appendix-a-more-on-tpu-internals}
+
+这里我们会更深入地看 TPU 的内部运作。除非特别说明，我们会以 TPU v5p 的规格为例。
 
 ### VPU
 
-The VPU is the TPU's vector arithmetic core. The VPU consists of a two dimensional SIMD vector machine (the **VPU**) that performs elementwise arithmetic operations like vadd (vector addition) or vmax (elementwise max) and a set of vector registers called **VREGs** that hold data for the VPU and MXU.
+VPU 是 TPU 的向量算术核心。它由一个二维 SIMD 向量机（**VPU**）和一组向量寄存器（**VREGs**）组成；VREG 用来给 VPU 与 MXU 提供数据。
 
-**VREGs:** Each TPU v5p core has 64 32-bit VREGs (32 in TPU v4), giving us a total of about `64 * 8 * 128 * 4 = 256kB` of VREG memory per core (or 2x this for the whole chip since we have two cores). A TPU v5p can load 3 registers from VMEM each cycle, and write 1 register to VMEM each cycle.
+**VREGs：** 每个 TPU v5p core 有 64 个 32-bit 的 VREG（TPU v4 是 32 个），因此每 core 的 VREG 总容量约为 `64 * 8 * 128 * 4 = 256kB`（整颗芯片 2 个 core，所以总量是 2 倍）。TPU v5p 每个 cycle 可以从 VMEM 加载 3 个寄存器，并向 VMEM 写回 1 个寄存器。
 
-**VPU:** The VPU is a 2D vector arithmetic unit of shape `(8, 128)` where the 128 dimension is referred to as lane axis and the dimension of 8 is referred to as the sublane axis. Each (lane, sublane) pair on v5 contains 4 standard floating-point ALUs which are independent of each other. The VPU executes most arithmetic instructions in one cycle in each of its ALUs (like vadd or vector add) with a latency of 2 cycles, so e.g. in v5 you can add 4 pairs of f32 values together from VREGs in each cycle. A typical VPU instruction might look like `{v2 = vadd.8x128.f32 v0, v1}` where v0 and v1 are input VREGs and v2 is an output VREG.
+**VPU：** VPU 是一个形状为 `(8, 128)` 的二维向量算术单元：128 维被称为 lane 轴，8 维被称为 sublane 轴。TPU v5 上，每个 (lane, sublane) 对应 4 个相互独立的标准浮点 ALU。VPU 的大多数算术指令都能在一个 cycle 内在各 ALU 上执行（例如 vadd，即 vector add），指令延迟是 2 个 cycle；也就是说在 v5 上，每个 cycle 你都能从 VREG 中取出 4 对 f32 做加法。一个典型的 VPU 指令看起来像 `{v2 = vadd.8x128.f32 v0, v1}`，其中 v0、v1 是输入 VREG，v2 是输出 VREG。
 
-All lanes and sublanes execute the same program every cycle in a pure SIMD manner, but each ALU can perform a different operation. So we can e.g. process 1 vadd and 1 vsub in a single cycle, each of which operates on two full VREGs and writes the output to a third.
+每个 cycle，所有 lane 与 sublane 都以纯 SIMD 的方式执行同一段程序，但每个 ALU 可以执行不同的操作。因此我们可以在同一个 cycle 内同时做 1 条 vadd 和 1 条 vsub（它们各自对整块 VREG 操作，并把结果写到另一个 VREG）。
 
-**Pop Quiz [Calculating VPU throughput]:** Using the above information, calculate how many vector FLOPs/s a TPU v5p can perform. A TPU v5p has a clock speed of about 1.75GHz.
+**小测验（算算 VPU 吞吐）：** 根据上面的信息，计算一下 TPU v5p 的 VPU 能做到多少向量 FLOPs/s？TPU v5p 的时钟频率约为 1.75GHz。
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-*Answer*: Each cycle, each core can execute 4 vector instructions on `8 * 128` ALUs. This gives us `8 * 128 * 4 * 2` FLOPs/cycle for the whole chip, or `8 * 128 * 4 * 2 * 1.75e9 = 1.4e13 FLOPs/s`. Note how much smaller this is than the MXU FLOPs/s of about `2e14` (roughly 10x).
+*答案*：每个 cycle，每个 core 可以在 `8 * 128` 个 ALU 上执行 4 条向量指令。因此整颗芯片的吞吐是 `8 * 128 * 4 * 2` FLOPs/cycle，换算到秒就是 `8 * 128 * 4 * 2 * 1.75e9 = 1.4e13 FLOPs/s`。注意这比 MXU 的 `2e14` FLOPs/s 小得多（大约 10 倍）。
 
 {% enddetails %}
 
-**Reductions:** Generally, communication or reduction across the sublane dimension is easier than across the lane dimension. For instance, the VPU supports an intra-lane shuffle operation that can roll along the axis of size 8 in about a cycle. This can be used to perform efficient reductions along the sublane dimension (just shuffle by 4, 2, and 1 and do 3 pairs of elementwise sums).
+**归约（reduction）：** 一般来说，沿 sublane 维做通信或归约比沿 lane 维更容易。比如 VPU 支持一种 intra-lane shuffle 操作，能在大约 1 个 cycle 内在大小为 8 的轴上滚动。这可以用来高效做 sublane 维上的归约（依次 shuffle 4、2、1，再做 3 次逐点求和即可）。
 
-Cross-lane reductions are much harder and involve a separate hardware unit called the XLU or "cross lane unit", which is slow and fairly expensive.
+跨 lane 的归约要难得多，需要用到一个独立硬件单元：XLU（cross lane unit）。它更慢也更“贵”。
 
-**Comparison to GPUs:** For those familiar with NVIDIA GPUs, each ALU in the VPU is analogous to a CUDA core, and a single VPU lane is analogous to a "Warp Scheduler", i.e. the set of usually 32 CUDA Cores that perform SIMD arithmetic. Reductions within the lane are pretty easy, but if we need to cross lanes, we need to transit at least VMEM/XLU/SMEM which is much slower. See the [GPU section](../gpus) for more details.
+**与 GPU 的类比：** 如果你熟悉 NVIDIA GPU：VPU 里的每个 ALU 类比于一个 CUDA core，而一个 VPU lane 类比于一个 “Warp Scheduler”（也就是通常 32 个 CUDA core 组成的 SIMD 计算组）。lane 内归约相对容易；但若要跨 lane，就至少要走 VMEM/XLU/SMEM 这些路径，速度会慢很多。更多见 [GPU 章节](../gpus)。
 
-### Scalar Core
+### 标量核心（Scalar Core）
 
-The scalar core is the control unit of the TPU. It fetches and dispatches all instructions and executes transfers from HBM into VMEM, and can be programmed to do scalar metadata work. Because the scalar core is single-threaded, one side-effect of this is that each core of the TPU is only capable of creating one DMA request per cycle.
+标量核心是 TPU 的控制单元：它负责取指、派发所有指令，负责把数据从 HBM 搬进 VMEM，也能执行一些标量的元数据工作。由于标量核心是单线程的，一个副作用是：TPU 的每个 core 每个 cycle 只能创建一个 DMA 请求。
 
-To put this in context, a single scalar core controls a VPU (consisting of 4096 ALUs), 4 MXUs, 2 XLUs, and multiple DMA engines. The highly skewed nature of control per unit compute is a source of hardware efficiency, but also limits the ability to do data dependent vectorization in any interesting way.
+直观感受一下：一个标量核心要同时管一个 VPU（4096 个 ALU）、4 个 MXU、2 个 XLU，以及多组 DMA 引擎。这种“控制极少、算力极多”的不对称，是硬件效率的来源之一，但也限制了 TPU 做数据相关（data-dependent）向量化的能力。
 
-### Appendix B: How does a systolic array work?
+### 附录 B：脉动阵列是怎么工作的？ {#appendix-b-how-does-a-systolic-array-work}
 
-At the core of the TPU MXU is a `128x128` systolic array (`256x256` on TPU v6e). When fully saturated the systolic array can perform one `bfloat16[8,128] @ bf16[128,128] -> f32[8,128]`<d-footnote>If you are not familiar with this notation, it means: multiplying a `8x128` matrix with bfloat16 elements by a `128x128` matrix with bfloat16 elements and storing the results in a `8x128` matrix with float32 elements.</d-footnote> multiplication per 8 clock cycles.
+TPU 的 MXU 核心是一块 `128x128` 的脉动阵列（TPU v6e 上是 `256x256`）。当完全“喂满”时，这块阵列每 8 个时钟周期能完成一次 `bfloat16[8,128] @ bf16[128,128] -> f32[8,128]`<d-footnote>如果你不熟悉这个记法：它表示把一个元素类型为 bfloat16 的 `8x128` 矩阵与一个元素类型为 bfloat16 的 `128x128` 矩阵相乘，并把结果存入一个元素类型为 float32 的 `8x128` 矩阵。</d-footnote> 乘法。
 
-* At its core, the systolic array is a 2D `128x128` (`=16,384`) grid of ALUs each capable of performing a multiply and add operation.
-* Weights (**W**, the `128x128` input) are passed down from above (called the RHS) while inputs (**X**, the `8x128` input) are passed in from the left (called the LHS).
+* 从本质上讲，脉动阵列是一个 2D 的 `128x128`（也就是 `=16,384`）网格；每个格子都是一个能做乘加（multiply-add）的 ALU。
+* 权重（**W**，也就是 `128x128` 的输入）从上方往下传（称为 RHS），输入（**X**，也就是 `8x128` 的输入）从左侧往右传（称为 LHS）。
 
-Here is a simplified animation of multiplying a set of weights (blue) with a set of activations (green). You'll notice that the weights (RHS) are partially loaded first, diagonally, and then the activations are fed in, also diagonally. In each frame below, we multiply all the overlapped green and blue units, sum the result with any residual passed in from above, and then pass the result in turn down one unit.
+下面是一个简化动画：把一组权重（蓝色）与一组激活（绿色）相乘。你会注意到：权重（RHS）会先沿对角线“部分装载”，然后激活也沿对角线送入。每一帧里，我们把重叠的绿色与蓝色单元相乘，与从上方传下来的累加值相加，然后把结果继续向下传一个单元。
 
 {% include figure.liquid path="assets/img/systolic-array.gif" %}
 
-Here's a more general version of this animation showing the output being streamed out of computation:
+下面是一个更通用的版本：展示输出如何从计算中被流式取出：
 
 {% include figure.liquid path="assets/img/systolic-array2.gif" class="img-small" %}
 
-Here's a diagram showing how this can be pipelined across multiple RHS and LHS arrays:
+下面这张图展示了如何在多个 RHS 和 LHS 阵列之间做流水线：
 
 {% include figure.liquid path="assets/img/systolic-array-pipelining.png" class="img-fluid" %}
 
-There is an initial pipeline bubble as the weights (RHS) and activations (LHS) are loaded. After that initial bubble, new inputs and weights can be loaded in without an additional bubble.
+在权重（RHS）和激活（LHS）被装入时，会有一段初始的 pipeline bubble；过了这段“气泡”之后，就可以持续装入新的输入与权重，而不再引入额外气泡。
 
-Here's a bad animation of a bf16[2, 3] x bf16[3, 3] matrix multiplication, which you could imagine as a matmul of a 2x3 weight matrix with an input activation of batch 1 and size 3. This is rotated compared to the previous slides and inputs flow out to the right instead of down, but you can roughly see the structure.
+下面还有个不太好看的动画：bf16[2, 3] x bf16[3, 3] 的矩阵乘法。你可以把它想成用 2x3 的权重矩阵去乘一个 batch=1、size=3 的输入激活。它与前面的示意相比做了旋转，并且输入向右流出而不是向下流出，但大致结构是类似的。
 
 {% include figure.liquid path="assets/img/systolic-array-bad.gif" class="img-small" %}
 
-We can efficiently pipeline this to multiply large matrices without too large a pipeline bubble. With that said, it's important that our matrices have shapes larger than the side dimension of the MXU, which is generally 128x128. Some TPUs (since TPU v3) have multiple MXUs, either 2 for TPU v3 or 4 for TPU v4/5, so we need to ensure tiling dimensions are larger than 128 * number of MXUs. [Here's](https://www.youtube.com/watch?v=sJltBQ4MOHA) a good animation for this.
+我们可以用这种方式高效流水线化去乘大矩阵，同时把 pipeline bubble 控制得不至于太大。不过要注意：矩阵的形状必须比 MXU 的边长更大（通常是 128x128）。一些 TPU（从 TPU v3 开始）有多个 MXU：TPU v3 是 2 个，TPU v4/5 是 4 个，因此你的分块维度需要大于 128 * MXU 数量。[这里](https://www.youtube.com/watch?v=sJltBQ4MOHA) 有个很不错的动画。
 
-Trillium (TPU v6e) has a `256x256` systolic array, which means it can perform 4x more FLOPs / cycle. This also means the dimensions of your tensors need to be twice as large to utilize the MXU fully.
+Trillium（TPU v6e）有 `256x256` 的脉动阵列，因此每个 cycle 能做 4 倍 FLOPs。这也意味着：你的张量维度需要再大一倍，才能把 MXU 充分利用起来。
 
-[This blog post](https://fleetwood.dev/posts/domain-specific-architectures#google-tpu) has another excellent animation of a systolic array multiplication for a fixed weight matrix.
+[这篇博客](https://fleetwood.dev/posts/domain-specific-architectures#google-tpu) 也给出了一个固定权重矩阵的脉动阵列乘法动画，非常值得一看。

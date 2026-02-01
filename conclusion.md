@@ -1,8 +1,8 @@
 ---
 layout: distill
-title: "Conclusions and Further Reading"
+title: "结语与延伸阅读"
 # permalink: /main/
-description: "Thank you for reading! Here we'll include a few more references for further study."
+description: "感谢你读到这里！本章收个尾，并补充一些延伸阅读。"
 date: 2025-02-04
 future: true
 htmlwidgets: true
@@ -11,10 +11,10 @@ hidden: false
 section_number: 11
 
 previous_section_url: "../jax-stuff"
-previous_section_name: "Part 10: JAX"
+previous_section_name: "第 10 部分：JAX 全解析"
 
 next_section_url: "../gpus"
-next_section_name: "Part 12: GPUs"
+next_section_name: "第 12 部分：GPU"
 
 giscus_comments: true
 
@@ -49,9 +49,9 @@ authors:
 #     for hyperlinks within the post to work correctly.
 #   - please use this format rather than manually creating a markdown table of contents.
 toc:
-  - name: "Acknowledgments"
-  - name: "Further Reading"
-  - name: "Feedback"
+  - name: "致谢"
+  - name: "延伸阅读"
+  - name: "反馈"
 
 # Below is an example of injecting additional post-specific styles.
 # This is used in the 'Layouts' section of this post.
@@ -84,48 +84,45 @@ _styles: >
   }
 ---
 
-**Thank you for reading the whole thing and congratulations on making it all the way to the end.** Before we conclude, a few acknowledgments:
+**感谢你读完全文，也恭喜你一路走到终点。**在收尾之前，先简单致谢几位贡献者：
 
-## Acknowledgments
+## 致谢
 
-This document represents a significant collective investment from many people at Google DeepMind, who we'd like to briefly acknowledge!
+这份文稿凝结了 Google DeepMind 许多同事的集体投入，我们想在这里简单致谢：
 
-- James Bradbury, Reiner Pope, and Blake Hechtman originally derived many of the ideas in this manuscript, and were early to understanding the systems view of the Transformer.
-- Sholto Douglas wrote the first version of this doc and is responsible for kicking off the project. He is more than anyone responsible for the overall narrative of this doc.
-- Jacob Austin led the work of transforming this first version from rough notes into a more polished and comprehensive artifact. He did much of the work of editing, formatting, and releasing this document, and coordinated contributions from other authors.
-- Most of the figures and animations were made by Anselm Levskaya and Charlie Chen.
-- Charlie Chen wrote the inference section and drew many of the inference figures.
-- Roy Frostig helped with publication, editing, and many other steps of the journey.
+- James Bradbury、Reiner Pope 和 Blake Hechtman 最早推导并沉淀了本文稿中的许多关键想法，也很早就用“系统视角”去理解 Transformer。
+- Sholto Douglas 写下了文稿的第一版并发起了项目，也为整套叙事主线定下了基调。
+- Jacob Austin 牵头把第一版的粗略笔记打磨成更完整、更可读的成品，承担了大量编辑、排版与发布工作，并协调了其他作者的贡献。
+- 大多数图和动画由 Anselm Levskaya 与 Charlie Chen 制作。
+- Charlie Chen 撰写了推理章节，并绘制了大量推理相关插图。
+- Roy Frostig 在发布、编辑以及项目推进的许多环节提供了帮助。
 
-We'd also like to thank many others who gave critical feedback throughout the process, in particular Zak Stone, Nikhil Sethi, Caitlin Stanton, Alek Dimitriev, Sridhar Lakshmanamurthy, Albert Magyar, Diwakar Gupta, Jeff Dean, Corry Wang, Matt Johnson, Peter Hawkins, and many others. Thanks to Ruiqi Gao for help with the HTML formatting.
+我们也要感谢许多在过程中提出关键反馈的人，尤其是 Zak Stone、Nikhil Sethi、Caitlin Stanton、Alek Dimitriev、Sridhar Lakshmanamurthy、Albert Magyar、Diwakar Gupta、Jeff Dean、Corry Wang、Matt Johnson、Peter Hawkins 等等。也感谢 Ruiqi Gao 在 HTML 排版方面的帮助。
 
-**Thank you all!**
+**再次感谢大家！**
 
-<p markdown=1 class="announce">Before you go, you might also enjoy reading the new [Part 12](../gpus) on NVIDIA GPUs!</p>
+<p markdown=1 class="announce">离开前，你也许会喜欢新增的 [第 12 部分](../gpus)：关于 NVIDIA GPU！</p>
 
-## Further Reading
+## 延伸阅读 {#further-reading}
 
-There is a bunch of related writing, including the following:
+相关写作还有很多，包括但不限于：
 
-- [**TPU Deep Dive**](https://henryhmko.github.io/posts/tpu/tpu.html): a wonderful in-depth look at the TPU architecture in the spirit of this book.
-- [**Domain specific architectures for AI inference**](https://fleetwood.dev/posts/domain-specific-architectures): a hardware and model deep dive in the spirit of this book.
-- [**A Domain-Specific Supercomputer for Training Deep Neural Networks**](https://dl.acm.org/doi/pdf/10.1145/3360307): one of the OG TPU papers, this has a lot of great details about the Google TPU program not covered here.
-- [**Making Deep Learning Go Brrrr From First Principles**](https://horace.io/brrr_intro.html): a more GPU and PyTorch-focused tutorial on LLM rooflines and performance engineering.
-- [**Writing TPU Kernels with Pallas**](https://jax.readthedocs.io/en/latest/pallas/tpu/details.html): increasingly, TPU programming involves writing custom kernels in Pallas. This series discusses how to write kernels and many lower level TPU details that aren't mentioned here.
-- [**How to Optimize a CUDA Matmul Kernel for cuBLAS-like Performance: a Worklog**](https://siboehm.com/articles/22/CUDA-MMM): while GPU and CUDA specific, this is an excellent blog post showing how to optimize a matmul kernel in CUDA. This might be a good deep dive into how TPUs and GPUs are different.
-- [**Distributed arrays and automatic parallelization**](https://jax.readthedocs.io/en/latest/notebooks/Distributed_arrays_and_automatic_parallelization.html): this is a really nice guide to parallelism APIs in JAX and is a good way to learn how to actually implement some of the ideas we've discussed here.
-- [**Rafi Witten's High Performance LLMs 2024 Class**](https://github.com/rwitten/HighPerfLLMs2024): our former colleague Rafi gave a great course on TPU performance engineering and the slides are all on GitHub. This covers a bunch of things in more depth than we do here.
-- [**\[2211.05102\] Efficiently Scaling Transformer Inference**](https://arxiv.org/abs/2211.05102): a detailed paper on the mathematics of Transformer inference. This is the inspiration for a lot of this document.
-- [**Huggingface Ultra-Scale Playbook**](https://huggingface.co/spaces/nanotron/ultrascale-playbook): something of a GPU analog to this book, this talks more at depth about how PyTorch implements parallelism techniques and memory-saving techniques during training.
-- [**Transformer Inference Arithmetic**](https://kipp.ly/transformer-inference-arithmetic/): a blog with many of the same ideas as this book and some excellent illustrations.
-- [**Stanford CS336 Slides and Videos**](https://stanford-cs336.github.io/spring2025/index.html#coursework): a fantastic Stanford course covering many details of LLM training and serving, with some useful exercises. Assignments 1 and 2 are particularly relevant.
-- [**Stas Bekman's ML Engineering Handbook**](https://github.com/stas00/ml-engineering): a highly practical guide to ML infrastructure, covering topics not addressed in this book like how to negotiate with cloud providers, cluster management, and empirical measurements of GPU throughput.
+- [**TPU Deep Dive**](https://henryhmko.github.io/posts/tpu/tpu.html)：非常棒的 TPU 架构深度解析，气质上和本书很接近。
+- [**Domain specific architectures for AI inference**](https://fleetwood.dev/posts/domain-specific-architectures)：从硬件与模型两个维度深入讨论 AI 推理的领域专用架构，风格与本书相近。
+- [**A Domain-Specific Supercomputer for Training Deep Neural Networks**](https://dl.acm.org/doi/pdf/10.1145/3360307)：早期 TPU 经典论文之一，包含很多本文未覆盖的 TPU 项目细节。
+- [**Making Deep Learning Go Brrrr From First Principles**](https://horace.io/brrr_intro.html)：更偏 GPU 与 PyTorch 的教程，讲 LLM 屋顶线与性能工程。
+- [**Writing TPU Kernels with Pallas**](https://jax.readthedocs.io/en/latest/pallas/tpu/details.html)：如今 TPU 编程越来越离不开用 Pallas 写自定义 kernel；这组文章会讲怎么写 kernel，以及许多本文没展开的底层细节。
+- [**How to Optimize a CUDA Matmul Kernel for cuBLAS-like Performance: a Worklog**](https://siboehm.com/articles/22/CUDA-MMM)：虽然是 GPU/CUDA 专题，但非常精彩，手把手展示如何把 CUDA matmul kernel 优化到接近 cuBLAS 水平；也很适合作为 TPU 与 GPU 差异的深挖入口。
+- [**Distributed arrays and automatic parallelization**](https://jax.readthedocs.io/en/latest/notebooks/Distributed_arrays_and_automatic_parallelization.html)：JAX 并行 API 的很棒导读，适合把本文讨论的想法真正落地实现。
+- [**Rafi Witten's High Performance LLMs 2024 Class**](https://github.com/rwitten/HighPerfLLMs2024)：我们前同事 Rafi 的 TPU 性能工程课程，课件都在 GitHub 上，许多内容比本文更深入。
+- [**\[2211.05102\] Efficiently Scaling Transformer Inference**](https://arxiv.org/abs/2211.05102)：关于 Transformer 推理数学细节的论文，本文很多内容受其启发。
+- [**Huggingface Ultra-Scale Playbook**](https://huggingface.co/spaces/nanotron/ultrascale-playbook)：某种意义上算是本书的 GPU/PyTorch 对照版本，更深入讲 PyTorch 训练时的并行与省内存技巧。
+- [**Transformer Inference Arithmetic**](https://kipp.ly/transformer-inference-arithmetic/)：不少观点与本文相近，并配有很好的插图。
+- [**Stanford CS336 Slides and Videos**](https://stanford-cs336.github.io/spring2025/index.html#coursework)：斯坦福的一门好课，覆盖 LLM 训练与服务的很多细节，还有不错的练习题；作业 1 和 2 尤其相关。
+- [**Stas Bekman's ML Engineering Handbook**](https://github.com/stas00/ml-engineering)：非常实战的 ML 基础设施指南，涵盖本文没展开的话题，比如云厂商谈判、集群管理，以及对 GPU 吞吐的经验测量。
 
-There remains a lot of room for comprehensive writing in this area, so we hope this manuscript encourages more of it! We also believe that this is a fruitful area to study and research. In many cases, it can be done even without having many hardware accelerators on hand.
+这个领域依然非常需要更系统、更全面的写作，我们也希望这份文稿能鼓励更多人把它写清楚、讲明白。我们同样相信，这是一个很值得学习与研究的方向；很多时候，即便手头没有大量加速器硬件，你仍然可以做出扎实的进展。
 
-## Feedback
+## 反馈
 
-Please leave comments or questions so that we can improve this
-further. You can reach our corresponding author, Jacob Austin, at
-jacobaustin123 [at] gmail [dot] com, or suggest edits by posting issues,
-pull requests, or discussions [on GitHub](https://github.com/jax-ml/scaling-book).
+欢迎留言或提出问题，帮助我们把它写得更好。你可以通过邮件联系通讯作者 Jacob Austin：jacobaustin123 [at] gmail [dot] com。你也可以在 [GitHub](https://github.com/jax-ml/scaling-book) 上提 issue、PR，或发起 discussion 来建议修改。

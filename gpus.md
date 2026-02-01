@@ -1,7 +1,7 @@
 ---
 layout: distill
-title: "How to Think About GPUs"
-description: "We love TPUs at Google, but GPUs are great too. This chapter takes a deep dive into the world of GPUs – how each chip works, how they’re networked together, and what that means for LLMs, especially compared to TPUs. While there are a multitude of GPU architectures from NVIDIA, AMD, Intel, and others, here we will focus on NVIDIA GPUs. This section builds on <a href='https://jax-ml.github.io/scaling-book/tpus/'>Chapter 2</a> and <a href='https://jax-ml.github.io/scaling-book/training'>Chapter 5</a>, so you are encouraged to read them first."
+title: "如何理解 GPU"
+description: "在 Google 我们当然爱 TPU，但 GPU 也同样精彩。本章会深入拆解 GPU：单卡里到底有哪些关键部件、卡与卡之间怎么连、这些硬件事实对 LLM 意味着什么——尤其是与 TPU 对照来看。GPU 架构很多（NVIDIA/AMD/Intel 等），但这里主要聚焦 NVIDIA GPU。本节建立在 <a href='https://jax-ml.github.io/scaling-book/tpus/'>第 2 部分</a> 和 <a href='https://jax-ml.github.io/scaling-book/training'>第 5 部分</a> 之上，建议先读那两章。"
 date: 2025-08-18
 future: true
 htmlwidgets: true
@@ -10,10 +10,10 @@ hidden: false
 section_number: 12
 
 previous_section_url: "../conclusion"
-previous_section_name: "Part 11: Conclusion"
+previous_section_name: "第 11 部分：结语与延伸阅读"
 
 next_section_url:
-next_section_name: "The End"
+next_section_name: "全书完"
 
 bibliography: main.bib
 
@@ -38,37 +38,63 @@ authors:
 #     for hyperlinks within the post to work correctly.
 #   - please use this format rather than manually creating a markdown table of contents.
 toc:
-  - name: What Is a GPU?
+  - name: GPU 是什么？
+    id: what-is-a-gpu
   - subsections:
-    - name: Memory
-    - name: "Summary of GPU specs"
-    - name: GPUs vs. TPUs at the chip level
-    - name: "Quiz 1: GPU hardware"
-  - name: Networking
+    - name: 内存
+      id: memory
+    - name: GPU 参数速览
+      id: summary-of-gpu-specs
+    - name: 单卡层面：GPU vs. TPU
+      id: gpus-vs-tpus-at-the-chip-level
+    - name: "练习题 1：GPU 硬件"
+      id: quiz-1-gpu-hardware
+  - name: 网络互联
+    id: networking
   - subsections:
-    - name: At the node level
-    - name: "Quiz 2: GPU nodes"
-    - name: Beyond the node level
-    - name: "Quiz 3: Beyond the node level"
-  - name: How Do Collectives Work on GPUs?
+    - name: 节点内
+      id: at-the-node-level
+    - name: "练习题 2：GPU 节点"
+      id: quiz-2-gpu-nodes
+    - name: 跨节点网络
+      id: beyond-the-node-level
+    - name: "练习题 3：跨节点网络"
+      id: quiz-3-beyond-the-node-level
+  - name: GPU 上的集合通信怎么跑？
+    id: how-do-collectives-work-on-gpus
   - subsections:
-    - name: Intra-node collectives
-    - name: Cross-node collectives
-    - name: "Quiz 4: Collectives"
-  - name: "Rooflines for LLM Scaling on GPUs"
+    - name: 节点内集合通信
+      id: intra-node-collectives
+    - name: 跨节点集合通信
+      id: cross-node-collectives
+    - name: "练习题 4：集合通信"
+      id: quiz-4-collectives
+  - name: GPU 上 LLM 规模化的屋顶线
+    id: rooflines-for-llm-scaling-on-gpus
   - subsections:
-    - name: "Data Parallelism"
-    - name: "Tensor Parallelism"
-    - name: "Expert Parallelism"
-    - name: "Pipeline Parallelism"
-    - name: "Examples"
-    - name: "TLDR of LLM scaling on GPUs"
-    - name: "Quiz 5: LLM rooflines"
-  - name: "Acknowledgements and Further Reading"
-  - name: "Appendix"
+    - name: 数据并行
+      id: data-parallelism
+    - name: 张量并行
+      id: tensor-parallelism
+    - name: 专家并行
+      id: expert-parallelism
+    - name: 流水线并行
+      id: pipeline-parallelism
+    - name: 例子
+      id: examples
+    - name: 总结（TL;DR）
+      id: tldr-of-llm-scaling-on-gpus
+    - name: "练习题 5：LLM 屋顶线"
+      id: quiz-5-llm-rooflines
+  - name: 致谢与延伸阅读
+    id: acknowledgements-and-further-reading
+  - name: 附录
+    id: appendix
   - subsections:
-    - name: "Appendix A: How does this change with GB200?"
-    - name: "Appendix B: More networking details"
+    - name: "附录 A：GB200 会带来什么变化？"
+      id: appendix-a-how-does-this-change-with-gb200
+    - name: "附录 B：更多网络细节"
+      id: appendix-b-more-networking-details
 
 # Below is an example of injecting additional post-specific styles.
 # This is used in the 'Layouts' section of this post.
@@ -90,419 +116,423 @@ _styles: >
   }
 ---
 
-## What Is a GPU?
+## GPU 是什么？ {#what-is-a-gpu}
 
-A modern ML GPU (e.g. H100, B200) is basically a bunch of compute cores that specialize in matrix multiplication (called **Streaming Multiprocessors** or **SMs**) connected to a stick of fast memory (called **HBM**). Here’s a diagram:
+现代面向机器学习的 GPU（例如 H100、B200）大致可以抽象成：一堆擅长矩阵乘的计算核心（**Streaming Multiprocessor**，简称 **SM**）+ 一块很快的高带宽内存（**HBM**）。先看一张抽象结构图：
 
-{% include figure.liquid path="assets/gpu/gpu-diagram.png" class="img-fluid" link="true" caption="<b>Figure:</b> a diagram showing the abstract layout of an H100 or B200 GPU. An H100 has 132 SMs while a B200 has 148. We use the term 'Warp Scheduler' somewhat broadly to describe a set of 32 CUDA SIMD cores <i>and</i> the scheduler that dispatches work to them. Note how much this looks like a TPU!" %}
+{% include figure.liquid path="assets/gpu/gpu-diagram.png" class="img-fluid" link="true" caption="<b>图：</b> H100 或 B200 GPU 的抽象布局。H100 有 132 个 SM，B200 有 148 个。我们在这里略宽泛地用“Warp Scheduler”来指一组 32 个 CUDA SIMD 核<i>以及</i>负责给它们派发工作的调度器。你会发现：它看起来跟 TPU 很像！" %}
 
-Each SM, like a TPU's Tensor Core, has a dedicated matrix multiplication core (unfortunately also called a **Tensor Core**<d-footnote>The GPU Tensor Core is the matrix multiplication sub-unit of the SM, while the TPU TensorCore is the umbrella unit that contains the MXU, VPU, and other components.</d-footnote>), a vector arithmetic unit (called a **Warp Scheduler**<d-footnote>NVIDIA doesn't have a good name for this, so we use it only as the best of several bad options. The Warp Scheduler is primarily the unit that dispatches work to a set of CUDA cores, but we use it here to describe the control unit and the set of cores it controls.</d-footnote>), and a fast on-chip cache (called **SMEM**). Unlike a TPU, which has at most 2 independent "Tensor Cores", a modern GPU has more than 100 SMs (132 on an H100). Each of these SMs is much less powerful than a TPU Tensor Core but the system overall is more flexible. Each SM is more or less totally independent, so a GPU can do hundreds of separate tasks at once.<d-footnote>Although SMs are independent, they are often forced to coordinate for peak performance because they all share a capacity-limited L2 cache.</d-footnote>
+每个 SM（很像 TPU 的 Tensor Core）主要包含：一个专门做矩阵乘的核心（很遗憾也叫 **Tensor Core**<d-footnote>GPU 的 Tensor Core 指 SM 内部“矩阵乘子单元”；而 TPU 的 TensorCore 是一个更上层的“组合体”，里面包含 MXU、VPU 等多个部件。</d-footnote>）、一个向量算术单元（叫 **Warp Scheduler**<d-footnote>NVIDIA 对它没有一个特别好的名字，所以我们只能在几个都不太合适的叫法里选一个相对还能用的。Warp Scheduler 主要负责把工作派发给一组 CUDA cores，但我们在这里用它来指代“控制单元 + 它控制的一组核心”。</d-footnote>），以及一个很快的片上缓存（**SMEM**）。和 TPU 不同，TPU 单芯片最多只有 2 个独立的 “Tensor Cores”，而现代 GPU 往往有 100+ 个 SM（H100 有 132 个）。每个 SM 的能力远弱于 TPU 的 Tensor Core，但整体更灵活。SM 基本彼此独立，所以 GPU 能同时跑几百个不同任务。<d-footnote>尽管 SM 彼此独立，但为了达到峰值性能，它们经常又不得不“协同”：因为所有 SM 共享一个容量受限的 L2 cache。</d-footnote>
 
-Let's take a more detailed view of an H100 SM:
+我们以 H100 的单个 SM 为例，再把它拆细一点：
 
-{% include figure.liquid path="assets/gpu/blackwell-sm.png" class="img-small" link="true" caption="<b>Figure:</b> a diagram of an H100 SM (<a href='https://wccftech.com/nvidia-hopper-gh100-gpu-official-5nm-process-worlds-fastest-hpc-chip-80-billion-transistors-hbm3-memory/'>source</a>) showing the 4 <i>subpartitions</i>, each containing a Tensor Core, Warp Scheduler, Register File, and sets of CUDA Cores of different precisions. The 'L1 Data Cache' near the bottom is the 256kB SMEM unit. A B200 looks similar, but adds a substantial amount of Tensor Memory (TMEM) for feeding the bulky Tensor Cores." %}
+{% include figure.liquid path="assets/gpu/blackwell-sm.png" class="img-small" link="true" caption="<b>图：</b> H100 的一个 SM（来源：<a href='https://wccftech.com/nvidia-hopper-gh100-gpu-official-5nm-process-worlds-fastest-hpc-chip-80-billion-transistors-hbm3-memory/'>链接</a>）。图里可以看到 4 个<i>subpartition</i>：每个都有一个 Tensor Core、Warp Scheduler、寄存器文件，以及不同精度的一组 CUDA cores。底部的 “L1 Data Cache” 就是 256kB 的 SMEM。B200 看起来相近，但为了喂更“肥”的 Tensor Core，额外增加了大量 Tensor Memory（TMEM）。" %}
 
-Each SM is broken up into 4 identical quadrants, which NVIDIA calls **SM subpartitions**, each containing a Tensor Core, 16k 32-bit registers, and a SIMD/SIMT vector arithmetic unit called a Warp Scheduler, whose lanes (ALUs) NVIDIA calls **CUDA Cores**. The core component of each partition is arguably the Tensor Core, which performs matrix multiplications and makes up the vast majority of its FLOPs/s, but it’s not the only component worth noting.
+每个 SM 被切成 4 个几乎相同的象限，NVIDIA 叫它们 **SM subpartition**。每个 subpartition 里都有：一个 Tensor Core、16k 个 32-bit 寄存器、以及一个名为 Warp Scheduler 的 SIMD/SIMT 向量算术单元，它的 lane（ALU）在 NVIDIA 的术语里叫 **CUDA Core**。每个 partition 最核心的当然是 Tensor Core——它做矩阵乘，贡献了 SM 绝大多数 FLOPs/s——但其他部件也值得认识：
 
-* **CUDA Cores:** each subpartition contains a set of ALUs called CUDA Cores that do SIMD/SIMT vector arithmetic. Each ALU can generally do 1 arithmetic op each cycle, e.g. f32.add.<d-footnote>Newer GPUs support FMA (Fused-Multiply Add) instructions which technically do two FLOPs each cycle, a fact NVIDIA uses ruthlessly to double their reported specs.</d-footnote> Each subpartition contains 32 fp32 cores (and a smaller number of int32 and fp64 cores) that all execute the same instruction in each cycle. Like the TPU's VPU, CUDA cores are responsible for ReLUs, pointwise vector operations, and reductions (sums).<d-footnote>Historically, before the introduction of the Tensor Core, the CUDA cores were the main component of the GPU and were used for rendering, including ray-triangle intersections and shading. On today's gaming GPUs, they still do a bulk of the rendering work, while TensorCores are used for up-sampling (DLSS), which allows the GPU to render at a lower resolution (fewer pixels = less work) and upsample using ML.</d-footnote>
+* **CUDA cores：** 每个 subpartition 里都有一组 ALU（CUDA cores），负责做 SIMD/SIMT 的向量算术。每个 ALU 通常每周期能做 1 次算术，比如 `f32.add`。<d-footnote>新一些的 GPU 支持 FMA（Fused-Multiply Add）指令，从严格意义上讲每周期算 2 FLOPs；NVIDIA 也会毫不客气地利用这个事实，把宣传的 FLOPs 翻倍。</d-footnote>每个 subpartition 有 32 个 fp32 core（另有更少的 int32 与 fp64 core），它们在同一周期执行同一条指令。像 TPU 的 VPU 一样，CUDA core 负责 ReLU、逐点向量运算、归约（求和）等。<d-footnote>历史上，在 Tensor Core 出现之前，CUDA core 才是 GPU 的绝对主角，用来做渲染（包括光线-三角形求交、着色等）。如今的游戏 GPU 上，CUDA core 仍承担大部分渲染工作，而 TensorCore 主要用于上采样（DLSS）：让 GPU 先以更低分辨率渲染（像素更少=工作更少），再用 ML 把它“补成高清”。</d-footnote>
 
-* **Tensor Core (TC):** each subpartition has its own Tensor Core, which is a dedicated matrix multiplication unit like a TPU MXU. The Tensor Core represents the vast majority of the GPU's FLOPs/s (e.g. on an H100, we have 990 bf16 TC TFLOP/s compared to just 66 TFLOPs/s from the CUDA cores).
-  * [990 bf16 TFLOPs/s](https://www.nvidia.com/en-us/data-center/h100/) with 132 SM running at 1.76GHz means each H100 TC can do `7.5e12 / 1.76e9 / 4 ~ 1024` bf16 FLOPs/cycle, roughly an 8x8x8 matmul.<d-footnote>NVIDIA doesn’t share many TC hardware details, so this is more a guess than definite fact – certainly, it doesn’t speak to how the TC is implemented. We know that a V100 can perform 256 FLOPs/TC/cycle. An A100 can do 512, H100 can do 1024, and while the B200 details aren’t published, it seems likely it’s about 2048 FLOPs/TC/cycle, since `2250e12 / (148 * 4 * 1.86e9)` is about 2048. Some more details are confirmed <a href='https://forums.developer.nvidia.com/t/how-to-calculate-the-tensor-core-fp16-performance-of-h100/244727'>here</a>.</d-footnote>
-  * Like TPUs, GPUs can do lower precision matmuls at higher throughput (e.g. H100 has 2x fp8 FLOPs/s vs. fp16). Low-precision training or serving can be significantly faster.
-  * Each GPU generation since Volta has increased the TC size over the previous generation ([good article on this](https://semianalysis.com/2025/06/23/nvidia-tensor-core-evolution-from-volta-to-blackwell/)). With B200 the TC has gotten so large it can no longer fit its inputs in SMEM, so B200s introduce a new memory space called TMEM.<d-footnote>In Ampere, the Tensor Core could be fed from a single warp, while in Hopper it requires a full SM (warpgroup) and in Blackwell it’s fed from 2 SMs. The matmuls have also become so large in Blackwell that the arguments (specifically, the accumulator) no longer fit into register memory/SMEM, so Blackwell adds TMEM to account for this.</d-footnote>
+* **Tensor Core（TC）：** 每个 subpartition 都有自己的 Tensor Core。它是一块专门的矩阵乘单元，类似 TPU 的 MXU。Tensor Core 贡献了 GPU 绝大多数 FLOPs/s（例如 H100：bf16 的 Tensor Core 约 990 TFLOPs/s，而 CUDA cores 约 66 TFLOPs/s）。
+  * [990 bf16 TFLOPs/s](https://www.nvidia.com/en-us/data-center/h100/)：132 个 SM 以 1.76GHz 运行，意味着每个 H100 TC 每周期可做 `7.5e12 / 1.76e9 / 4 ~ 1024` 次 bf16 FLOPs，大概相当于一个 8x8x8 的 matmul。<d-footnote>NVIDIA 并不公开太多 Tensor Core 的硬件细节，所以这里更像推测而非定论——尤其是，它并不能说明 TC 具体是怎么实现的。我们知道：V100 是 256 FLOPs/TC/cycle；A100 是 512；H100 是 1024；而 B200 的细节尚未公开，但看起来很可能是 2048，因为 `2250e12 / (148 * 4 * 1.86e9)` 约等于 2048。更多细节可参考<a href='https://forums.developer.nvidia.com/t/how-to-calculate-the-tensor-core-fp16-performance-of-h100/244727'>这里</a>。</d-footnote>
+  * 和 TPU 一样，GPU 也能用更低精度换更高吞吐（例如 H100 的 fp8 FLOPs/s 是 fp16 的 2 倍）。低精度训练或推理通常会显著更快。
+  * 从 Volta 开始，每代 GPU 的 Tensor Core 都在变大（这篇文章写得很好：<a href='https://semianalysis.com/2025/06/23/nvidia-tensor-core-evolution-from-volta-to-blackwell/'>链接</a>）。B200 的 Tensor Core 已经大到无法把输入完整放进 SMEM，所以 B200 引入了新的内存空间 TMEM。<d-footnote>在 Ampere 里，Tensor Core 可以由单个 warp 供数；到了 Hopper，它需要整个 SM（warpgroup）；到了 Blackwell，甚至需要 2 个 SM。Blackwell 的 matmul 也大到参数（尤其是 accumulator）塞不进寄存器/SMEM，于是 Blackwell 增加了 TMEM 来兜底。</d-footnote>
 
-**CUDA cores are more flexible than a TPU's VPU:** GPU CUDA cores (since V100) use what is called a SIMT (*Single Instruction Multiple Threads*) programming model, compared to the TPU's SIMD (*Single Instruction Multiple Data*) model. Like ALUs in a TPU's VPU, CUDA cores within a subpartition must execute the same operation in each cycle (e.g. if one core is adding two floats, then every other CUDA core in the subpartition must also do so). Unlike the VPU, however, each CUDA core (or "thread" in the CUDA programming model) has its own instruction pointer and can be _programmed_ independently. When two threads in the same warp are instructed to perform different operations, you effectively do _both_ operations, masking out the cores that don't need to perform the divergent operation.
+**CUDA core 比 TPU 的 VPU 更“灵活”：** 从 V100 起，GPU CUDA core 使用的是 SIMT（*Single Instruction Multiple Threads*，单指令多线程）编程模型，而 TPU 用的是 SIMD（*Single Instruction Multiple Data*，单指令多数据）。和 TPU VPU 的 ALU 类似，同一个 subpartition 里的 CUDA core 在同一周期必须执行同一个操作（比如一个 core 在做两个 float 相加，那么同组其他 core 也得做相加）。但和 VPU 不同的是：每个 CUDA core（在 CUDA 编程模型里就是一个 thread）都有自己的指令指针，可以独立“写程序”。当同一个 warp 里的线程发生分歧（divergence）要走不同分支时，你实际上会把两条分支都跑一遍，只是把不需要跑的线程 mask 掉。
 
-{% include figure.liquid path="assets/gpu/warp-divergence.png" class="img-fluid" caption="<b>Figure:</b> an example of warp divergence within a set of threads (<a href='https://images.nvidia.com/content/volta-architecture/pdf/volta-architecture-whitepaper.pdf'>source</a>). White spaces indicate stalls of at least some fraction of the physical CUDA cores" %}
+{% include figure.liquid path="assets/gpu/warp-divergence.png" class="img-fluid" caption="<b>图：</b> warp divergence 示例（来源：<a href='https://images.nvidia.com/content/volta-architecture/pdf/volta-architecture-whitepaper.pdf'>链接</a>）。白色区域表示至少一部分物理 CUDA core 在等待/空转。" %}
 
-This enables flexible programming at the thread level, but at the cost of silently degrading performance if warps diverge too often. Threads can also be more flexible in what memory they can access; while the VPU can only operate on contiguous blocks of memory, CUDA cores can access individual floats in shared registers and maintain per-thread state.
+这让你能在“线程粒度”写非常灵活的代码，但代价是：如果 warp divergence 太频繁，性能会悄无声息地变差。线程在能访问的内存范围上也更灵活：VPU 只能在连续块上做向量运算，而 CUDA core 可以在寄存器里随机访问单个 float，并维护每个 thread 的私有状态。
 
-**CUDA core scheduling is also more flexible:** SMs run a bit like multi-threaded CPUs, in the sense that they can "schedule" many programs (**warps**) concurrently (up to 64 per SM) but each _Warp Scheduler_ only ever executes a single program in each clock cycle.<d-footnote>Warps scheduled on a given SM are called "resident".</d-footnote> The Warp Scheduler automatically switches between active warps to hide I/O operations like memory loads. TPUs are generally single threaded by comparison.
+**CUDA core 的调度也更灵活：** SM 的行为有点像多线程 CPU：它可以同时“驻留（resident）”许多程序（**warps**，每个 SM 最多 64 个），但每个 _Warp Scheduler_ 在同一时钟周期只会执行其中一个程序。<d-footnote>驻留在某个 SM 上的 warps 通常称为 “resident”。</d-footnote>Warp Scheduler 会在多个活跃 warp 之间自动切换，以隐藏访存加载等 I/O 操作的等待。相比之下，TPU 更接近单线程模型。
 
-### Memory
+### 内存 {#memory}
 
-Beyond the compute units, GPUs have a hierarchy of memories, the largest being HBM (the main GPU memory), and then a series of smaller caches (L2, L1/SMEM, TMEM, register memory).
+除了计算单元，GPU 还有一套分层内存：最大的当然是 HBM（主显存），再往里是一层层更小但更快的缓存（L2、L1/SMEM、TMEM、寄存器文件）。
 
-* **Registers:** Each subpartition has its own register file containing 16,384 32-bit words on H100/B200 (`4 * 16384 * 4 = 256kiB` per SM) accessible by the CUDA cores.
-  * Each CUDA core can only access up to 256 registers at a time, so although we can schedule up to 64 "resident warps" per SM, you can only fit 8 (`256 * 1024 / (4 * 32 * 256)`) at a time if each thread uses 256 registers.
+* **寄存器（Registers）：** 每个 subpartition 都有自己的寄存器文件，在 H100/B200 上包含 16,384 个 32-bit word（也就是每 SM `4 * 16384 * 4 = 256kiB`），主要给 CUDA cores 用。
+  * 每个 CUDA core 同时最多只能用 256 个寄存器；所以虽然每个 SM 理论上可以驻留 64 个 warps，但如果每个 thread 都用满 256 个寄存器，那么最多只能放下 8 个 resident warps（`256 * 1024 / (4 * 32 * 256)`）。
 
-* **SMEM (L1 Cache):** each SM has its own 256kB on-chip cache called SMEM, which can either be programmer controlled as "shared memory" or used by the hardware as an on-chip cache. SMEM is used for storing activations and inputs to TC matmuls.
+* **SMEM（L1 cache）：** 每个 SM 都有 256kB 的片上缓存，叫 SMEM。它既可以被程序员当作“shared memory”显式控制，也可以被硬件当作片上 cache。SMEM 常用来存激活和 Tensor Core matmul 的输入。
 
-* **L2 Cache:** all SMs share<d-footnote>Technically, the L2 cache is split in two, so half the SMs can access 25MB a piece on an H100. There is a link connecting the two halves, but at lower bandwidth.</d-footnote> a relatively large ~50MB L2 cache used to reduce main memory accesses.
-  * This is similar in size to a TPU’s VMEM but it’s **much** slower and isn’t programmer controlled. This leads to a bit of "spooky action at a distance" where the programmer needs to modify memory access patterns to ensure the L2 cache is well used.<d-footnote>The fact that the L2 cache is shared across all SMs effectively forces the programmer to run the SMs in a fairly coordinated way anyway, despite the fact that, in principle, they are independent units.</d-footnote>
-  * NVIDIA does not publish the L2 bandwidth for their chips, but it’s been [measured](https://chipsandcheese.com/p/nvidias-h100-funny-l2-and-tons-of-bandwidth) to be about 5.5TB/s. This is roughly 1.6x the HBM bandwidth but it's full-duplex, so the effective bidirectional bandwidth is closer to 3x. By comparison, a TPU’s VMEM is 2x larger *and* has much more bandwidth (around 40TB/s).
+* **L2 cache：** 所有 SM 共享一个相对大（约 50MB）的 L2 cache，用来减少对 HBM 的访问。<d-footnote>严格地说，L2 cache 被分成两半：在 H100 上，一半 SM 主要访问其中 25MB；两半之间还有一条链接，但带宽更低。</d-footnote>
+  * 它的容量和 TPU 的 VMEM 差不多，但**速度慢得多**，而且也不可由程序员直接控制。这会带来一种“隔山打牛”的感觉：你得通过改变访存模式，间接让 L2 更好地命中。<d-footnote>L2 由所有 SM 共享，这会在事实上迫使程序员让 SM 的运行更“同步协调”，尽管从硬件模块化的角度它们本该彼此独立。</d-footnote>
+  * NVIDIA 不公布 L2 带宽，但有人做过[实测](https://chipsandcheese.com/p/nvidias-h100-funny-l2-and-tons-of-bandwidth)：大约 5.5TB/s。它约为 HBM 带宽的 1.6 倍，但它是全双工，所以双向有效带宽更接近 3 倍。对比之下，TPU 的 VMEM 不仅容量约 2 倍，而且带宽高得多（约 40TB/s）。
 
-* **HBM:** the main GPU memory, used for storing model weights, gradients, activations, etc.
-  * The HBM size has increased a lot from 32GB in Volta to 192GB in Blackwell (B200).
-  * The bandwidth from HBM to the CUDA Tensor Core is called HBM bandwidth or memory bandwidth, and is about 3.35TB/s on H100 and 9TB/s on B200.
+* **HBM：** GPU 的主存，用来存权重、梯度、激活等。
+  * HBM 容量从 Volta 的 32GB 一路涨到 Blackwell（B200）的 192GB。
+  * HBM 到 CUDA/Tensor Core 的带宽常叫内存带宽：H100 大约 3.35TB/s，B200 大约 9TB/s。
 
-### Summary of GPU specs
+### GPU 参数速览 {#summary-of-gpu-specs}
 
-Here is a summary of GPU specs for recent models. The number of SMs, clock speed, and FLOPs differ somewhat between variants of a given GPU. Here are memory capacity numbers:
+下面汇总一下近几代 GPU 的参数。注意：同一代 GPU 的不同 SKU（或不同机型）在 SM 数、频率、FLOPs 上可能略有差异。先看容量参数：
 
-|  GPU  | Generation |   Clock Speed   | SMs/chip | SMEM capacity/SM | L2 capacity/chip | HBM capacity/chip |
-| :---: | :--------: | :-------------: | :------: | :--------------: | :--------------: | :---------------: |
-| V100  |   Volta    | 1.25GHz/1.38GHz |    80    |       96kB       |       6MB        |       32GB        |
-| A100  |   Ampere   | 1.10GHz/1.41GHz |   108    |      192kB       |       40MB       |       80GB        |
-| H100  |   Hopper   | 1.59GHz/1.98GHz |   132    |      256kB       |       50MB       |       80GB        |
-| H200  |   Hopper   | 1.59GHz/1.98GHz |   132    |      256kB       |       50MB       |       141GB       |
-| B200  | Blackwell  |        ?        |   148    |      256kB       |      126MB       |       192GB       |
+|  GPU  | 代号 |    时钟频率    | SM 数/chip | 每 SM 的 SMEM | 每 chip 的 L2 | 每 chip 的 HBM |
+| :---: | :--: | :------------: | :--------: | :-----------: | :-----------: | :------------: |
+| V100  | Volta | 1.25GHz/1.38GHz |    80    |     96kB     |     6MB     |     32GB     |
+| A100  | Ampere | 1.10GHz/1.41GHz |   108    |    192kB     |    40MB     |     80GB     |
+| H100  | Hopper | 1.59GHz/1.98GHz |   132    |    256kB     |    50MB     |     80GB     |
+| H200  | Hopper | 1.59GHz/1.98GHz |   132    |    256kB     |    50MB     |    141GB     |
+| B200  | Blackwell |      ?       |   148    |    256kB     |   126MB     |    192GB     |
 
-All generations have 256kB of register memory per SM. Blackwell adds 256kB of TMEM per SM as well. Here are the FLOPs and bandwidth numbers for each chip:
+所有代 GPU 每个 SM 都有 256kB 的寄存器存储。Blackwell 还每个 SM 额外增加了 256kB 的 TMEM。再看 FLOPs 与带宽：
 
-|  GPU  | Generation | HBM BW/chip | FLOPs/s/chip (bf16/fp16) | FLOPs/s/chip (fp8/int8) | FLOPs/s/chip (fp4) |
-| :---: | :--------: | :---------: | :----------------------: | :---------------------: | :----------------: |
-| V100  |   Volta    |   9.0e11    |            —             |            —            |         —          |
-| A100  |   Ampere   |   2.0e12    |          3.1e14          |         6.2e14          |         —          |
-| H100  |   Hopper   |   3.4e12    |          9.9e14          |         2.0e15          |         —          |
-| H200  |   Hopper   |   4.8e12    |          9.9e14          |         2.0e15          |         —          |
-| B200  | Blackwell  |   8.0e12    |          2.3e15          |         4.5e15          |       9.0e15       |
+|  GPU  | 代号 | 每 chip 的 HBM 带宽 | 每 chip FLOPs/s（bf16/fp16） | 每 chip FLOPs/s（fp8/int8） | 每 chip FLOPs/s（fp4） |
+| :---: | :--: | :-----------------: | :--------------------------: | :-------------------------: | :---------------------: |
+| V100  | Volta |        9.0e11       |              —               |              —              |           —            |
+| A100  | Ampere |       2.0e12       |            3.1e14            |           6.2e14            |           —            |
+| H100  | Hopper |       3.4e12       |            9.9e14            |           2.0e15            |           —            |
+| H200  | Hopper |       4.8e12       |            9.9e14            |           2.0e15            |           —            |
+| B200  | Blackwell |      8.0e12       |            2.3e15            |           4.5e15            |         9.0e15         |
 
-We exclude B100 since it wasn't mass-produced.<d-footnote>While NVIDIA made a B100 generation, they were only briefly sold and produced, allegedly due to design flaws that prevented them from running close to their claimed specifications. They struggled to achieve peak FLOPs without throttling due to heat and power concerns.</d-footnote> Some specs depend slightly on the precise version of the GPU, since NVIDIA GPUs aren’t as standard as TPUs.
+这里不列 B100，因为它没有大规模量产。<d-footnote>NVIDIA 的确做过 B100，但据传它们只短暂销售/生产过一段时间：因为一些设计缺陷导致它很难在不触发热/功耗降频的情况下跑到宣称的规格。</d-footnote>另外，某些参数也会随具体版本略有不同，因为 NVIDIA GPU 并不像 TPU 那样“型号统一”。
 
-Here’s a helpful cheat sheet comparing GPU and TPU components:
+这里还有一张很实用的 GPU/TPU 组件对照表：
 
-|              GPU              |     TPU     |              What is it?              |
-| :---------------------------: | :---------: | :-----------------------------------: |
-| Streaming Multiprocessor (SM) | Tensor Core | Core "cell" that contains other units |
-|        Warp Scheduler         |     VPU     |      SIMD vector arithmetic unit      |
-|           CUDA Core           |   VPU ALU   |               SIMD ALU                |
-|        SMEM (L1 Cache)        |    VMEM     |       Fast on-chip cache memory       |
-|          Tensor Core          |     MXU     |      Matrix multiplication unit       |
-|        HBM (aka GMEM)         |     HBM     |  High bandwidth high capacity memory  |
+|              GPU              |     TPU     |              这是什么？              |
+| :---------------------------: | :---------: | :----------------------------------: |
+| Streaming Multiprocessor (SM) | Tensor Core |       核心“单元”，里面包含其他模块       |
+|        Warp Scheduler         |     VPU     |         SIMD 向量算术单元（槽）         |
+|           CUDA Core           |   VPU ALU   |              SIMD 的 ALU              |
+|        SMEM（L1 cache）       |    VMEM     |         很快的片上缓存/片上内存          |
+|          Tensor Core          |     MXU     |              矩阵乘单元               |
+|        HBM（也叫 GMEM）       |     HBM     |      高带宽、大容量的主存/显存           |
 
-### GPUs vs. TPUs at the chip level
+### 单卡层面：GPU vs. TPU {#gpus-vs-tpus-at-the-chip-level}
 
-GPUs started out rendering video games, but since deep learning took off in the 2010s, they've started acting more and more like dedicated matrix multiplication machines – in other words, more like TPUs.<d-footnote>Before the deep learning boom, GPUs ("Graphics Processing Units") did, well, graphics – mostly for video games. Video games represent objects with millions of little triangles, and the game renders (or "rasterizes") these triangles into a 2D image that gets displayed on a screen 30-60 times a second (this frequency is called the framerate). Rasterization involves projecting these triangles into the coordinate frame of the camera and calculating which triangles overlap which pixels, billions of times a second. As you can imagine, this is very expensive, and it’s just the beginning. You then have to color each pixel by combining the colors of possibly several semi-opaque triangles that intersect the ray. GPUs were designed to do these operations extremely fast, with an eye towards versatility; you need to run many different GPU workloads (called "shaders") at the same time, with no single operation dominating. As a result, consumer graphics-focused GPUs can do matrix multiplication, but it’s not their primary function.</d-footnote> To an extent, this history explains why modern GPUs look the way they do. They weren't designed purely for LLMs or ML models but as general-purpose accelerators, and the hardware aims for a level of "generality" that can be both a blessing and a curse. GPUs much more often "just work" when applied to new tasks and lean far less on a good compiler than TPUs do. But this also makes them much harder to reason about or get roofline performance out of, since so many compiler features can cause bottlenecks.
+GPU 最早是为游戏渲染而生；但从 2010 年代深度学习爆发开始，它越来越像“专用矩阵乘机器”——也就是越来越像 TPU。<d-footnote>深度学习浪潮之前，GPU（Graphics Processing Unit）基本就是干“图形学”的——主要是玩游戏。游戏里有大量由小三角形组成的 3D 物体，显卡要把这些三角形“光栅化”（rasterize）成 2D 图像，并以 30–60Hz 的频率刷新到屏幕（也就是帧率）。光栅化要把三角形投影到相机坐标系，并计算哪些三角形覆盖到哪些像素；这件事每秒要做几十亿次。更别说后续还要给像素着色：一个像素可能叠了好几层半透明三角形，需要把颜色合成起来。GPU 就是为了把这些工作跑得又快又灵活而设计的：渲染需要同时跑很多不同的工作负载（shaders），而且通常没有哪一种操作能长期占绝对主导。因此消费级“图形卡”也能做矩阵乘，但这并不是它们最初的主业。</d-footnote>某种程度上，这段历史解释了现代 GPU 为什么长成现在这样：它不是专门为 LLM/ML 设计的，而是一个通用加速器；硬件追求的“通用性”既是福也是祸。GPU 更常在新任务上“直接能跑”，相比 TPU 更不依赖编译器把事情做对；但也正因为运行时由硬件掌控的细节更多，想推到屋顶线、想搞清楚瓶颈在哪，往往更难。
 
-**GPUs are more modular.** TPUs have 1-2 big Tensor Cores, while GPUs have hundreds of small SMs. Likewise, each TC has a single big VPU composed of 4 independently programmable 8x128 units (for a total of 4096 ALUs); by comparison, an H100 has 132 * 4 = 528 independent SIMD units, each 32-wide (16k ALUs total). Here is a 1:1 comparison of GPUs to TPU that highlights this point:
+**GPU 更“模块化”。** TPU 通常只有 1–2 个大的 Tensor Core，而 GPU 有几百个小 SM。同样地，每个 TPU TensorCore 里有一个很大的 VPU，它由 4 个可独立编程的 8x128 单元组成（合计 4096 个 ALU）；而 H100 则有 132 * 4 = 528 个独立 SIMD 单元，每个宽度 32（合计约 16k ALU）。下表是一个 1:1 的对照：
 
-|              GPU              |           TPU            | H100 # | TPU v5p # |
-| :---------------------------: | :----------------------: | :----: | :-------: |
-| SM (streaming multiprocessor) |       Tensor Core        |  132   |     2     |
-|        Warp Scheduler         |        VPU slots         |  528   |     8     |
-|        SMEM (L1 cache)        |           VMEM           |  32MB  |   128MB   |
-|           Registers           | Vector Registers (VRegs) |  32MB  |   256kB   |
-|          Tensor Core          |           MXU            |  528   |     8     |
+|              GPU              |           TPU            | H100 数量 | TPU v5p 数量 |
+| :---------------------------: | :----------------------: | :------: | :----------: |
+| SM (streaming multiprocessor) |       Tensor Core        |   132    |      2       |
+|        Warp Scheduler         |        VPU slots         |   528    |      8       |
+|        SMEM (L1 cache)        |           VMEM           |   32MB   |    128MB     |
+|           Registers           | Vector Registers (VRegs) |   32MB   |    256kB     |
+|          Tensor Core          |           MXU            |   528    |      8       |
 
-This difference in modularity on the one hand makes TPUs much cheaper to build and simpler to understand, but it also puts more burden on the compiler to do the right thing. Because TPUs have a single thread of control and only support vectorized VPU-wide instructions, the compiler needs to manually pipeline all memory loads and MXU/VPU work to avoid stalls. A GPU programmer can just launch dozens of different kernels, each running on a totally independent SM. On the other hand, those kernels might get horrible performance because they are thrashing the L2 cache or failing to coalesce memory loads; because the hardware controls so much of the runtime, it becomes hard to reason about what’s going on behind the scenes. As a result, TPUs can often get closer to peak roofline performance with less work.
+这种模块化差异一方面让 TPU 更便宜、更容易理解，另一方面也把更多责任甩给编译器：TPU 只有单线程控制流，并且只支持以 VPU 宽度为单位的向量化指令；为了避免 pipeline 空转，编译器需要手工把内存加载、MXU/VPU 工作排得非常紧密。GPU 程序员则可以直接 launch 一堆不同 kernel，让它们在互相独立的 SM 上跑。反过来，GPU kernel 也可能表现很差：比如 L2 cache 被打爆、访存没 coalesce 等；由于太多运行时细节由硬件决定，幕后到底发生了什么并不容易推导。因此在不少场景下，TPU 反而能用更少的功夫、更容易跑到更接近屋顶线。
 
-**Historically, individual GPUs are more powerful (and more expensive) than a comparable TPU:** A single H200 has close to 2x the FLOPs/s of a TPU v5p and 1.5x the HBM. At the same time, the sticker price on Google Cloud is around \\$10/hour for an H200 compared to \\$4/hour for a TPU v5p. TPUs generally rely more on networking multiple chips together than GPUs.
+**历史上，单卡 GPU 往往更强（也更贵）**：单张 H200 的 FLOPs/s 接近 TPU v5p 的 2 倍，HBM 也约 1.5 倍。与此同时，在 Google Cloud 上，H200 的标价大约是 \\$10/小时，而 TPU v5p 大约 \\$4/小时。总体来看，TPU 更依赖把更多芯片通过网络连起来，而 GPU 更倾向于把“单芯片性能”做得更猛。
 
-**TPUs have a lot more fast cache memory.** TPUs also have a lot more VMEM than GPUs have SMEM (+TMEM), and this memory can be used for storing weights and activations in a way that lets them be loaded and used extremely fast. This can make them faster for LLM inference if you can consistently store or prefetch model weights into VMEM.
+**TPU 的高速片上缓存更多。** TPU 的 VMEM（以及相关片上存储）通常比 GPU 的 SMEM（+TMEM）大得多，而且这块内存可以用来存权重与激活，让它们被极快地加载与复用。如果你能稳定地把权重存到（或预取到）VMEM，TPU 在 LLM 推理上会很吃香。
 
-### Quiz 1: GPU hardware
+### 练习题 1：GPU 硬件 {#quiz-1-gpu-hardware}
 
-Here are some problems to work through that test some of the content above. Answers are provided, but it’s probably a good idea to try to answer the questions before looking, pen and paper in hand.
+下面这些题用来检验上面的内容。我们给出答案，但强烈建议你先别偷看，拿纸笔自己算一遍。
 
-**Question 1 [CUDA cores]:** How many fp32 CUDA cores (ALUs) does an H100 have? B200? How does this compare to the number of independent ALUs in a TPU v5p?
+**问题 1 [CUDA cores]：** H100 有多少个 fp32 CUDA core（ALU）？B200 呢？这和 TPU v5p 的独立 ALU 数量相比如何？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** An H100 has 132 SMs with 4 subpartitions each containing 32 fp32 CUDA cores, so we `132 * 4 * 32 = 16896` CUDA cores. A B200 has `148` SMs, so a total of `18944`. A TPU v5p has 2 TensorCores (usually connected via Megacore), each with a VPU with (8, 128) lanes and 4 independent ALUs per lane, so `2 * 4 * 8 * 128 = 8192` ALUs. This is roughly half the number of vector lanes of an H100, running at roughly the same frequency.
-
-{% enddetails %}
-
-**Question 2 [Vector FLOPs calculation]**: A single H100 has 132 SMs and runs at a clock speed of 1.59GHz (up to 1.98GHz boost). Assume it can do one vector op per cycle per ALU. How many vector fp32 FLOPs can be done per second? With boost? How does this compare to matmul FLOPs?
-
-{% details Click here for the answer. %}
-
-**Answer:** `132 * 4 * 32 * 1.59e9 = 26.9TFLOPs/s`. With boost its 33.5 TFLOPs/s. This is half what’s reported in the [spec sheet](https://www.nvidia.com/en-us/data-center/h100/) because technically we can do an FMA (fused-multiply-add) in one cycle which counts as two FLOPs, but this isn't useful in most cases. We can do 990 bfloat16 matmul TFLOPs/s, so ignoring FMAs, Tensor Cores do around 30x more FLOPs/s.
+**答案：** H100 有 132 个 SM；每个 SM 有 4 个 subpartition；每个 subpartition 有 32 个 fp32 CUDA core，所以总数是 `132 * 4 * 32 = 16896`。B200 有 `148` 个 SM，所以总计 `18944`。TPU v5p 有 2 个 TensorCore（通常通过 Megacore 连接）；每个 TensorCore 有一个 VPU，VPU 有 (8, 128) lanes，每个 lane 里有 4 个独立 ALU，因此总计 `2 * 4 * 8 * 128 = 8192` 个 ALU。它大约是 H100 向量 lane 数的一半，频率大致相当。
 
 {% enddetails %}
 
-**Question 3 [GPU matmul intensity]:** What is the peak fp16 matmul intensity on an H100? A B200? What about fp8? *By intensity we mean the ratio of matmul FLOPs/s to memory bandwidth.*
+**问题 2 [向量 FLOPs 估算]：** 单张 H100 有 132 个 SM，时钟为 1.59GHz（boost 可到 1.98GHz）。假设每个 ALU 每周期能做 1 次向量运算，那么每秒能做多少 fp32 向量 FLOPs？boost 后呢？这与 matmul FLOPs 相比如何？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** For an H100, we have a peak 990e12 fp16 FLOPs and 3.35e12 bytes / s of bandwidth. So the critical intensity is `990e12 / 3.35e12 = 295`, fairly similar to the 240 in a TPU. For B200 its `2250e12 / 8e12 = 281`, very similar. This means, similar to TPUs, that we need a batch size of around 280 to be compute-bound in a matmul.
-
-For both H100 and B200 we have exactly 2x fp8 FLOPs, so the peak intensity also doubles to 590 and 562 respectively, although in some sense it stays constant if we take into account the fact that our weights will likely be loaded in fp8 as well.
+**答案：** `132 * 4 * 32 * 1.59e9 = 26.9TFLOPs/s`。boost 后是 33.5 TFLOPs/s。这个数字只有 [spec sheet](https://www.nvidia.com/en-us/data-center/h100/) 上的一半，因为理论上一个周期可以做一次 FMA（fused-multiply-add），按 FLOPs 计数算 2 次；但多数情况下这并不真正有用。相比之下，Tensor Cores 的 bfloat16 matmul 可达 990 TFLOPs/s；如果忽略 FMA 这件事，Tensor Core 的 FLOPs/s 约是 CUDA core 的 30 倍。
 
 {% enddetails %}
 
-**Question 4 [Matmul runtime]:** Using the answer to Question 3, how long would you expect an `fp16[64, 4096] * fp16[4096, 8192]` matmul to take on a single B200? How about `fp16[512, 4096] * fp16[4096, 8192]`?
+**问题 3 [GPU matmul 的算术强度]：** H100 的 fp16 matmul 峰值强度（intensity）是多少？B200 呢？fp8 呢？*这里的强度指：matmul FLOPs/s 与内存带宽的比值。*
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-From the above, we know we'll be communication-bound below a batch size of 281 tokens. Thus the first is purely bandwidth bound. We read or write $2BD + 2DF + 2BF$ bytes (`2*64*4096 + 2*4096*8192 + 2*64*8192=69e6`) with `8e12` bytes/s of bandwidth, so it will take about `69e6 / 8e12 = 8.6us`. In practice we likely get a fraction of the total bandwidth, so it may take closer to 10-12us. When we increase the batch size, we're fully compute-bound, so we expect `T=2*512*4096*8192/2.3e15=15us`. We again only expect a fraction of the total FLOPs, so we may see closer to 20us.
+**答案：** H100 的 fp16 峰值 FLOPs 是 990e12，带宽是 3.35e12 bytes/s，因此临界强度 `990e12 / 3.35e12 = 295`，和 TPU 的 240 差不多。B200 是 `2250e12 / 8e12 = 281`，也很接近。这意味着和 TPU 类似：在 matmul 里想进入算力受限区间，batch size 大概得有 ~280。
 
-{% enddetails %}
-
-**Question 5 [L1 cache capacity]:** What is the total L1/SMEM capacity for an H100? What about register memory? How does this compare to TPU VMEM capacity?
-
-{% details Click here for the answer. %}
-
-**Answer:** We have 256kB SMEM and 256kB of register memory per SM, so about 33MB (`132 * 256kB`) of each. Together, this gives us a total of about 66MB. This is about half the 120MB of a modern TPU’s VMEM, although a TPU only has 256kB of register memory total! TPU VMEM latency is lower than SMEM latency, which is one reason why register memory on TPUs is not that crucial (spills and fills to VMEM are cheap).
+H100 和 B200 的 fp8 FLOPs 都恰好是 fp16 的 2 倍，因此峰值强度也翻倍，分别到 590 和 562。当然，如果考虑权重也会以 fp8 方式加载，从某种意义上“强度”又可以认为差不多不变。
 
 {% enddetails %}
 
-**Question 6 [Calculating B200 clock frequency]:** NVIDIA reports [here](https://resources.nvidia.com/en-us-blackwell-architecture) that a B200 can perform 80TFLOPs/s of vector fp32 compute. Given that each CUDA core can perform 2 FLOPs/cycle in a FMA (fused multiply add) op, estimate the peak clock cycle.
+**问题 4 [matmul 用时估算]：** 用问题 3 的结论估算：单张 B200 上，一个 `fp16[64, 4096] * fp16[4096, 8192]` 的 matmul 大概要多久？`fp16[512, 4096] * fp16[4096, 8192]` 呢？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** We know we have 148 * 4 * 32 = 18944 CUDA cores, so we can do `18944 * 2 = 37888 FLOPs / cycle`. Therefore `80e12 / 37888 = 2.1GHz`, a high but reasonable peak clock speed. B200s are generally liquid cooled, so the higher clock cycle is more reasonable.
+上面我们知道：batch size 低于 281 时是通信/带宽受限。因此第一个完全是带宽受限。需要读写 $2BD + 2DF + 2BF$ bytes（`2*64*4096 + 2*4096*8192 + 2*64*8192=69e6`），带宽 `8e12` bytes/s，所以大约 `69e6 / 8e12 = 8.6us`。实践里通常只能吃到一部分带宽，所以可能更接近 10–12us。把 batch 提到 512 后就完全算力受限了，于是 `T=2*512*4096*8192/2.3e15=15us`。同样，实际只能吃到一部分 FLOPs，所以可能更接近 20us。
 
 {% enddetails %}
 
-**Question 7 [Estimating H100 add runtime]:** Using the figures above, calculate how long it ought to take to add two `fp32[N]` vectors together on a single H100. Calculate both $T_\text{math}$ and $T_\text{comms}$. What is the arithmetic intensity of this operation? If you can get access, try running this operation in PyTorch or JAX as well for `N = 1024` and `N=1024 * 1024 * 1024`. How does this compare?
+**问题 5 [L1/SMEM 容量]：** H100 的总 L1/SMEM 容量是多少？寄存器内存呢？这和 TPU 的 VMEM 容量相比如何？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** Firstly, adding two `fp32[N]` vectors performs N FLOPs and requires `4 * N * 2` bytes to be loaded and 4 * N bytes to be written back, for a total of `3 * 4 * N = 12N`. Computing their ratio, we have `total FLOPs / total bytes = N / 12N = 1 / 12`, which is pretty abysmal.
+**答案：** 每个 SM 有 256kB 的 SMEM 与 256kB 的寄存器内存，因此各自总量约 33MB（`132 * 256kB`），合起来约 66MB。现代 TPU 的 VMEM 大约 120MB，是它的两倍左右；但 TPU 的寄存器总量只有 256kB！TPU 的 VMEM 延迟也比 SMEM 更低，这也是为什么 TPU 上寄存器没那么“金贵”（溢出到 VMEM 的 spill/fill 成本不高）。
 
-As we calculated above, we can do roughly 33.5 TFLOPs/s boost, ignoring FMA. This is only if all CUDA cores are used. For `N = 1024`, we can only use *at most* 1024 CUDA cores or 8 SMs, which will take longer (roughly 16x longer assuming we’re compute-bound). We also have a memory bandwidth of 3.35e12 bytes/s. Thus our peak hardware intensity is `33.5e12 / 3.35e12 = 10`.<d-footnote>It’s notable that this intensity stays constant across recent GPU generations. For H100s it’s 33.5 / 3.5 and for B200 it’s 80 / 8. Why this is isn’t clear, but it’s an interesting observation.</d-footnote> So we’re going to be horribly comms bound. Thus our runtime is just
+{% enddetails %}
+
+**问题 6 [估算 B200 主频]：** NVIDIA 在[这里](https://resources.nvidia.com/en-us-blackwell-architecture)宣称 B200 的向量 fp32 算力为 80 TFLOPs/s。已知每个 CUDA core 在一次 FMA（fused multiply add）里每周期能做 2 FLOPs，请估算峰值主频。
+
+{% details 点此查看答案 %}
+
+**答案：** B200 有 `148 * 4 * 32 = 18944` 个 CUDA core，因此每周期最多 `18944 * 2 = 37888 FLOPs/cycle`。于是 `80e12 / 37888 = 2.1GHz`，很高但也算合理。B200 通常是液冷，所以更高主频也更站得住。
+
+{% enddetails %}
+
+**问题 7 [估算 H100 向量加法耗时]：** 用上面的数字估算：在单张 H100 上，把两个 `fp32[N]` 向量相加大概要多久？分别算 $T_\text{math}$ 与 $T_\text{comms}$。这个操作的算术强度是多少？如果你有条件，也可以在 PyTorch 或 JAX 里跑一跑 `N=1024` 与 `N=1024 * 1024 * 1024` 的实际用时，对比一下。
+
+{% details 点此查看答案 %}
+
+**答案：** 两个 `fp32[N]` 向量相加会做 N 次 FLOPs，需要加载 `4 * N * 2` bytes，并写回 `4 * N` bytes，总计 `3 * 4 * N = 12N` bytes。因此 `total FLOPs / total bytes = N / 12N = 1/12`，非常低。
+
+上面算过：忽略 FMA，boost 时大约是 33.5 TFLOPs/s（且需要用满所有 CUDA core 才能接近）。对 `N=1024` 来说，最多只会用到 1024 个 CUDA core（约 8 个 SM），因此即使算力受限也会更慢（粗略讲可能慢 16 倍）。H100 的内存带宽是 3.35e12 bytes/s，所以硬件的峰值强度大约是 `33.5e12 / 3.35e12 = 10`。<d-footnote>有趣的是，近几代 GPU 的这个比值看起来基本不变：H100 是 33.5 / 3.5，B200 是 80 / 8。为什么会这样我也不确定，但确实挺耐人寻味。</d-footnote>因此这个向量加法会非常“通信受限”。它的运行时间就是：
 
 $$T = \max(T_\text{comms}, T_\text{math}) = \frac{12 \cdot N}{\text{3.35e12}} = \frac{N}{\text{2.8e11}}$$
 
-For `N = 65,536`, this is about 0.23us. In practice we see a runtime of about 1.5us in JAX, which is fine because we expect to be super latency bound here. For `N = 1024 * 1024 * 1024`, we have a roofline of about 3.84ms, and we see 4.1ms, which is good!
+当 `N=65,536` 时，约 0.23us。实践里 JAX 里大约 1.5us，这很正常：此时主要是延迟受限。`N=1024 * 1024 * 1024` 时，屋顶线估算约 3.84ms，实测约 4.1ms，挺不错。
 
 {% enddetails %}
 
-## Networking
+## 网络互联 {#networking}
 
-Networking is one of the areas where GPUs and TPUs differ the most. As we’ve seen, TPUs are connected in 2D or 3D tori, where each TPU is only connected to its neighbors. This means sending a message between two TPUs must pass through every intervening TPU, and forces us to use only uniform communication patterns over the mesh. While inconvenient in some respects, this also means the number of links per TPU is constant and we can scale to arbitrarily large TPU "pods" without loss of bandwidth.
+GPU 和 TPU 最大的差异之一就在网络互联上。我们在 TPU 章节里看到：TPU 通常用 2D/3D torus 互联，每个 TPU 只连它的邻居。这意味着两颗 TPU 之间发消息必须经过中间所有 TPU，并且迫使我们在 mesh 上使用“统一/规整”的通信模式。虽然某些场景下这挺不方便，但好处是：每颗 TPU 的链路数是常数，因此我们可以把 TPU pod 扩到非常大而不损失带宽。
 
-GPUs on the other hand use a more traditional hierarchical tree-based switching network. Sets of 8 GPUs called **nodes** (up to 72 for GB200<d-footnote>The term node is overloaded and can mean two things: the NVLink domain, aka the set of GPUs fully connected over NVLink interconnects, or the set of GPUs connected to a single CPU host. Before B200, these were usually the same, but in GB200 NVL72, we have an NVLink domain with 72 GPUs but still only 8 GPUs connected to each host. We use the term node here to refer to the NVLink domain, but this is controversial.</d-footnote>) are connected within 1 hop of each other using high-bandwidth interconnects called NVLinks, and these nodes are connected into larger units (called **SUs** or Scalable Units) with a lower bandwidth InfiniBand (IB) or Ethernet network using NICs attached to each GPU. These in turn can be connected into arbitrarily large units with higher level switches.
+GPU 则更像传统数据中心网络：一个层级化、树状的交换网络。通常以 8 张 GPU 为一组，称为 **node**（GB200 最高可到 72 张）。这些 GPU 通过 NVLink 在 1 hop 内高带宽互联；而多个 node 又通过每张 GPU 上的 NIC（网卡）用更低带宽的 InfiniBand（IB）或以太网组成更大的单元（称为 **SU**，Scalable Unit）；再往上还可以用更高层交换机把它连成更大的拓扑。<d-footnote>“node” 这个词很容易产生歧义：它既可以指 NVLink domain（也就是通过 NVLink 完全互联的一组 GPU），也可以指“挂在同一个 CPU host 下面的一组 GPU”。在 B200 之前，这两者通常重合；但在 GB200 NVL72 里，一个 NVLink domain 里有 72 张 GPU，而每个 host 仍然只连接 8 张 GPU。本文里我们用 node 指 NVLink domain，但这点确实有争议。</d-footnote>
 
-{% include figure.liquid path="assets/gpu/superpod-diagram.png" class="img-fluid" caption="<b>Figure:</b> a diagram showing a typical H100 network. A set of 8 GPUs is connected into a node or NVLink domain with NVSwitches (also called NVLink switches), and these nodes are connected to each other with a switched InfiniBand fabric. H100s have about 450GB/s of egress bandwidth each in the NVLink domain, and each node has 400GB/s of egress bandwidth into the IB network." %}
+{% include figure.liquid path="assets/gpu/superpod-diagram.png" class="img-fluid" caption="<b>图：</b> 一种典型 H100 网络示意图。8 张 GPU 通过 NVSwitch（也叫 NVLink switch）构成一个 node / NVLink domain；多个 node 通过交换式 InfiniBand 网络互联。H100 在 NVLink domain 内每张 GPU 约有 450GB/s 的出站（egress）带宽，而每个 node 向 IB 网络的出站带宽约为 400GB/s。" %}
 
-### At the node level
+### 节点内 {#at-the-node-level}
 
-A GPU node is a small unit, typically of 8 GPUs (up to 72 for GB200), connected with all-to-all, full-bandwidth, low latency NVLink interconnects.<d-footnote>NVLink has been described to me as something like a souped-up PCIe connection, with low latency and protocol overhead but not designed for scalability/fault tolerance, while InfiniBand is more like Ethernet, designed for larger lossy networks.</d-footnote> Each node contains several high-bandwidth NVSwitches which switch packets between all the local GPUs. The actual node-level topology has changed quite a bit over time, including the number of switches per node, but for H100, we have 4 NVSwitches per node with GPUs connected to them in a `5 + 4 + 4 + 5` link pattern, as shown:
+GPU node 是一个很小的单位：通常 8 张 GPU（GB200 可到 72），它们之间用 NVLink 实现“全互联、低延迟、高带宽”。<d-footnote>有人把 NVLink 形容成“加强版 PCIe”：延迟与协议开销都很低，但并不以大规模扩展/容错为目标；而 InfiniBand 更像以太网，用于更大、更复杂（且可能丢包）的网络。</d-footnote>每个 node 里会有多颗高带宽的 NVSwitch，把包在本地 GPU 之间交换。节点内的具体拓扑在不同代 GPU 上变化不少（比如每 node 的 switch 数），但对 H100 来说：每 node 有 4 颗 NVSwitch，每张 GPU 的 NVLink 数是 `5 + 4 + 4 + 5`（如下图）：
 
-{% include figure.liquid path="assets/gpu/nvlink-nodes.png" class="img-fluid" caption="<b>Figure:</b> node aka NVLink domain diagrams from Pascal (P100) onward. Since Volta (V100), we have had all-to-all connectivity within a node using a set of switches. The H100 node has 4 NVSwitches connected to all 8 GPUs with 25GB/s links." %}
+{% include figure.liquid path="assets/gpu/nvlink-nodes.png" class="img-fluid" caption="<b>图：</b> 从 Pascal（P100）开始，历代 node（NVLink domain）的演进。自 Volta（V100）起，我们通过一组交换机在 node 内实现了全互联。H100 node 有 4 个 NVSwitch，以 25GB/s 链路连到 8 张 GPU。" %}
 
-For the Hopper generation (NVLink 4.0), each NVLink link has 25GB/s of full-duplex<d-footnote>Full-duplex here means 25GB/s each way, with both directions independent of each other. You can send a total of 50GB/s over the link, but at most 25GB/s in each direction.</d-footnote> bandwidth (50GB/s for B200), giving us `18 * 25=450GB/s` of full-duplex bandwidth from each GPU into the network. The massive NVSwitches have up to 64 NVLink ports, meaning an 8xH100 node with 4 switches can handle up to `64 * 25e9 * 4=6.4TB/s` of bandwidth. Here’s an overview of how these numbers have changed with GPU generation:
+在 Hopper（NVLink 4.0）这代，每条 NVLink 链路是 25GB/s 的全双工带宽<d-footnote>这里的全双工是指：两个方向各 25GB/s，互不干扰。你总共可以在链路上同时“跑”到 50GB/s，但任一方向最多 25GB/s。</d-footnote>（B200 是 50GB/s）。因此每张 GPU 向网络的全双工带宽是 `18 * 25 = 450GB/s`。巨大的 NVSwitch 最多有 64 个 NVLink 端口，所以一个 8xH100 node（4 个 switch）可处理的带宽上限是 `64 * 25e9 * 4 = 6.4TB/s`。下面是这些数字在不同代 GPU 上的变化：
 
-| NVLink Gen | NVSwitch Gen | GPU Generation | NVLink Bandwidth (GB/s, full-duplex) | NVLink Ports / GPU | Node GPU to GPU bandwidth (GB/s full-duplex) | Node size (NVLink domain) | NVSwitches per node |
-| :--------: | :----------: | :------------: | :----------------------------------: | :----------------: | :------------------------------------------: | :-----------------------: | :-----------------: |
-|  **3.0**   |   **2.0**    |     Ampere     |                  25                  |         12         |                     300                      |             8             |          6          |
-|  **4.0**   |   **3.0**    |     Hopper     |                  25                  |         18         |                     450                      |             8             |          4          |
-|  **5.0**   |   **4.0**    |   Blackwell    |                  50                  |         18         |                     900                      |           8/72            |        2/18         |
+| NVLink 代际 | NVSwitch 代际 | GPU 代际 | 每条 NVLink 带宽（GB/s，全双工） | 每 GPU 的 NVLink 端口数 | node 内 GPU↔GPU 带宽（GB/s，全双工） | node 大小（NVLink domain） | 每 node 的 NVSwitch 数 |
+| :---------: | :-----------: | :------: | :------------------------------: | :---------------------: | :----------------------------------: | :------------------------: | :---------------------: |
+|    **3.0**   |     **2.0**    |  Ampere  |                25                |           12            |                 300                  |             8              |           6             |
+|    **4.0**   |     **3.0**    |  Hopper  |                25                |           18            |                 450                  |             8              |           4             |
+|    **5.0**   |     **4.0**    | Blackwell |               50                |           18            |                 900                  |            8/72            |          2/18           |
 
-Blackwell (B200) has nodes of 8 GPUs. GB200NVL72 support larger NVLink domains of 72 GPUs. We show details for both the 8 and 72 GPUs systems.
+Blackwell（B200）依然是 8 张 GPU 一个 node；而 GB200NVL72 则支持 72 张 GPU 的更大 NVLink domain。上表里我们同时给出了 8 张与 72 张两种系统的数字。
 
-### Quiz 2: GPU nodes
+### 练习题 2：GPU 节点 {#quiz-2-gpu-nodes}
 
-Here are some more Q/A problems on networking. I find these particularly useful to do out, since they make you work through the actual communication patterns.
+下面是一些关于网络互联的问答。我非常推荐你亲手把它们算一遍：因为这会迫使你把通信模式真正“想清楚”。
 
-**Question 1 [Total bandwidth for H100 node]:** How much total bandwidth do we have per node in an 8xH100 node with 4 switches? *Hint:* consider both the NVLink and NVSwitch bandwidth.
+**问题 1 [H100 node 的总带宽]：** 一个 8xH100 node（4 个 NVSwitch）里，总带宽是多少？*提示：同时考虑 NVLink 与 NVSwitch 的带宽。*
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** We have Gen4 4xNVSwitches, each with `64 * 25e9=1.6TB/s` of unidirectional bandwidth. That would give us `4 * 1.6e12=6.4e12` bandwidth at the switch level. However, note that each GPU can only handle 450GB/s of unidirectional bandwidth, so that means we have at most `450e9 * 8 = 3.6TB/s` bandwidth. Since this is smaller, the peak bandwidth is 3.6TB/s.
-
-{% enddetails %}
-
-**Question 2 [Bisection bandwidth]**: Bisection bandwidth is defined as the smallest bandwidth available between any even partition of a network. In other words, if we split a network into two equal halves, how much bandwidth crosses between the two halves? Can you calculate the bisection bandwidth of an 8x H100 node? *Hint:* bisection bandwidth typically includes flow in both directions.
-
-{% details Click here for the answer. %}
-
-**Answer:** Any even partition will have 4 GPUs in each half, each of which can egress `4 * 450GB/s` to the other half. Taking flow in both directions, this gives us `8 * 450GB/s` of bytes cross the partition, or 3.6TB/s of bisection bandwidth. This is what NVIDIA reports e.g. [here](https://hc34.hotchips.org/assets/program/conference/day2/Network%20and%20Switches/NVSwitch%20HotChips%202022%20r5.pdf).
+**答案：** NVLink4 的 NVSwitch 每个有 `64 * 25e9 = 1.6TB/s` 的单向带宽；4 个 switch 就是 `4 * 1.6e12 = 6.4e12` 的交换机侧带宽。但每张 GPU 的单向出站带宽只有 450GB/s，所以 GPU 侧总共最多也就 `450e9 * 8 = 3.6TB/s`。两者取小，所以峰值带宽是 3.6TB/s。
 
 {% enddetails %}
 
-**Question 3 [AllGather cost]**: Given an array of B bytes, how long would a (throughput-bound) AllGather take on an 8xH100 node? Do the math for bf16[D<sub>X</sub>, F] where `D=4096`, `F=65,536`. *It’s worth reading the TPU collectives [section](https://jax-ml.github.io/scaling-book/sharding/) before answering this. Think this through here but we’ll talk much more about collectives next.*
+**问题 2 [二分带宽（bisection bandwidth）]：** 二分带宽定义为：把网络分成两半时，两边之间最小能提供的带宽。换句话说：把网络按任意方式对半切开，有多少带宽跨过切面？你能算出一个 8xH100 node 的二分带宽吗？*提示：二分带宽通常计入双向流量。*
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** Each GPU can egress 450GB/s, and each GPU has $B / N$ bytes (where `N=8`, the node size). We can imagine each node sending its bytes to each of the other $N - 1$ nodes one after the other, leading to a total of (N - 1) turns each with $T_\text{comms} = (B / (N * W_\text{unidirectional}))$, or $T_\text{comms} = (N - 1) * B / (N * W_\text{unidirectional})$. This is approximately $B / (N * W_\text{uni})$ or $B / \text{3.6e12}$, the bisection bandwidth.
-
-For the given array, we have `B=4096 * 65536 * 2=512MB`, so the total time is `536e6 * (8 - 1) / 3.6e12 = 1.04ms`. This could be latency-bound, so it may take longer than this in practice (in practice it takes about 1.5ms).
+**答案：** 任意对半划分都会使两边各有 4 张 GPU；每张 GPU 可以向另一半出站 `4 * 450GB/s`。计入双向流量后，跨切面的总流量是 `8 * 450GB/s`，也就是 3.6TB/s 的二分带宽。这也是 NVIDIA 在比如[这里](https://hc34.hotchips.org/assets/program/conference/day2/Network%20and%20Switches/NVSwitch%20HotChips%202022%20r5.pdf)给出的数字。
 
 {% enddetails %}
 
-## Beyond the node level
+**问题 3 [AllGather 成本]：** 给定一个大小为 B bytes 的数组，在 8xH100 node 上一个（吞吐受限的）AllGather 大约要多久？请对 bf16[D<sub>X</sub>, F] 代入 `D=4096`、`F=65,536` 具体算一遍。*建议你在做题前先读一遍 TPU collectives 那一节（<a href='https://jax-ml.github.io/scaling-book/sharding/'>链接</a>）。先在这里想清楚，下一节我们会更深入聊 collectives。*
 
-Beyond the node level, the topology of a GPU network is less standardized. NVIDIA publishes a [reference DGX SuperPod architecture](https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-h100/latest/network-fabrics.html) that connects a larger set of GPUs than a single node using InfiniBand, but customers and datacenter providers are free to customize this to their needs.<d-footnote>For instance, Meta trained LLaMA-3 on a datacenter network that differs significantly from this description, using Ethernet, a 3 layer switched fabric, and an oversubscribed switch at the top level.</d-footnote>
+{% details 点此查看答案 %}
 
-Here is a diagram for a reference 1024 GPU H100 system, where each box in the bottom row is a single 8xH100 node with 8 GPUs, 8 400Gbps CX7 NICs (one per GPU), and 4 NVSwitches.
+**答案：** 每张 GPU 单向出站 450GB/s，每张 GPU 持有 $B/N$ bytes（这里 `N=8`）。你可以想象：每张 GPU 轮流把自己的数据发给另外 $N-1$ 张 GPU，于是总共有 (N-1) 轮；每轮的通信时间是 $T_\text{comms} = B / (N \cdot W_\text{unidirectional})$，总时间：
 
-{% include figure.liquid path="assets/gpu/h100-superpod.png" class="img-fluid" caption="<b>Figure:</b> diagram of the reference 1024 H100 DGX SuperPod with 128 nodes (sometimes 127), each with 8 H100 GPUs, connected to an InfiniBand scale-out network. Sets of 32 nodes (256 GPUs) are called 'Scalable Units' or SUs. The leaf and spine IB switches provide enough bandwidth for full bisection bandwidth between nodes." %}
+$$T_\text{comms} = \frac{(N - 1) \cdot B}{N \cdot W_\text{unidirectional}}$$
 
-**Scalable Units:** Each set of 32 nodes is called a "Scalable Unit" (or SU), under a single set of 8 leaf InfiniBand switches. This SU has 256 GPUs with 4 NVSwitches per node and 8 Infiniband leaf switches. All the cabling shown is InfiniBand NDR (50GB/s full-duplex) with 64-port NDR IB switches (also 50GB/s per port). *Note that the IB switches have 2x the bandwidth of the NVSwitches (64 ports with 400 Gbps links).*
+近似就是 $B / (N \cdot W_\text{uni})$，也就是用二分带宽 $3.6e12$ 来估：$T \approx B / \text{3.6e12}$。
 
-**SuperPod:** The overall SuperPod then connects 4 of these SUs with 16 top level "spine" IB switches, giving us 1024 GPUs with 512 node-level NVSwitches, 32 leaf IB switches, and 16 spine IB switches, for a total of 512 + 32 + 16 = 560 switches. Leaf switches are connected to nodes in sets of 32 nodes, so each set of 256 GPUs has 8 leaf switches. All leaf switches are connected to all spine switches.
-
-**How much bandwidth do we have?** The overall topology of the InfiniBand network (called the "scale out network") is that of a **fat tree**, with the cables and switches guaranteeing full bisection bandwidth above the node level (here, 400GB/s). That means if we split the nodes in half, each node can egress 400GB/s to a node in the other partition at the same time. More to the point, this means we should have a roughly constant AllReduce bandwidth in the scale out network! While it may not be implemented this way, you can imagine doing a ring reduction over arbitrarily many nodes in the scale-out network, since you can construct a ring including every one.
-
-| Level | GPUs | Switches per Unit | Switch Type | Bandwidth per Unit (TB/s, full-duplex) | GPU-to-GPU Bandwidth (GB/s, full-duplex) | Fat Tree Bandwidth (GB/s, full-duplex) |
-| :---: | :------------: | :-------------------------: | :---------: | :------------------------------------------: | :--------------------------------------: | :---: |
-| Node  |       8        |              4              |     NVL     |                     3.6                      |                   450                    | 450
-| Leaf  |      256       |              8              |     IB      |                     12.8                     |                    50                    | 400 |
-| Spine |      1024      |             16              |     IB      |                     51.2                     |                    50                    | 400 |
-
-By comparison, a TPU v5p has about 90GB/s egress bandwidth per link, or 540GB/s egress along all axes of the 3D torus. This is not point-to-point so it can only be used for restricted, uniform communication patterns, but it still gives us a much higher TPU to TPU bandwidth that can scale to arbitrarily large topologies (at least up to 8960 TPUs).
-
-The GPU switching fabric can in theory be extended to arbitrary sizes by adding additional switches or layers of indirection, at the cost of additional latency and costly network switches.
-
-<p markdown=1 class="takeaway">**Takeaway**: Within an H100 node, we have a full fat tree bandwidth of 450GB/s from each GPU, while beyond the node, this drops to 400GB/s node-to-node. This will turn out to be critical for communication primitives.</p>
-
-**GB200 NVL72s:** NVIDIA has recently begun producing new GB200 NVL72 GPU clusters that combine 72 GPUs in a single NVLink domain with full 900GB/s of GPU to GPU bandwidth. These domains can then be linked into larger SuperPods with proportionally higher (9x) IB fat tree bandwidth. Here is a diagram of that topology:
-
-{% include figure.liquid path="assets/gpu/gb200-superpod.png" class="img-fluid" caption="<b>Figure:</b> a diagram showing a GB200 DGX SuperPod of 576 GPUs. Each rack at the bottom layer contains 72 GB200 GPUs." %}
-
-Counting the egress bandwidth from a single node (the orange lines above), we have `4 * 18 * 400 / 8 = 3.6TB/s` of bandwidth to the leaf level, which is 9x more than an H100 (just as the node contains 9x more GPUs). That means the critical node egress bandwidth is much, _much_ higher and our cross-node collective bandwidth can actually be _lower_ than within the node.
-See [Appendix A](#appendix-a-how-does-this-change-with-gb200) for more discussion.
-
-|  Node Type  | GPUs per node | GPU egress bandwidth | Node egress bandwidth |
-| :---------: | :-----------: | :------------------: | :-------------------: |
-|    H100     |       8       |        450e9         |         400e9         |
-|    B200     |       8       |        900e9         |         400e9         |
-| GB200 NVL72 |      72       |        900e9         |        3600e9         |
-
-<p markdown=1 class="takeaway">**Takeaway**: GB200 NVL72 SuperPods drastically increase the node size and egress bandwidth from a given node, which changes our rooflines significantly.</p>
-
-### Quiz 3: Beyond the node level
-
-**Question 1 [Fat tree topology]:** Using the DGX H100 diagram above, calculate the bisection bandwidth of the entire 1024 GPU pod at the node level. Show that the bandwidth of each link is chosen to ensure full bisection bandwidth. *Hint: make sure to calculate both the link bandwidth and switch bandwidth.*
-
-{% details Click here for the answer. %}
-
-**Answer:** Let’s do it component by component:
-
-* First, each node has 8x400Gbps NDR IB cables connecting it to the leaf switches, giving each node `8 * 400 / 8 = 400 GB/s` of bandwidth to the leaf. We have 8 leaf switches with 3.2TB/s each (64 400 GBps links), but we can only use 32 of the 64 ports to ingress from the SU, so that’s `32 * 400 / 8 = 12.8TB/s` for 32 nodes, again exactly 400GB/s.
-* Then at the spine level we have `8 * 16 * 2` 400Gbps NDR IB cables connecting each SU to the spine, giving each SU `8 * 16 * 2 * 400 / 8 = 12.8 TB/s` of bandwidth to the leaf. Again, this is 400GB/s per node. We have 16 spine switches, each with 3.2TB/s, giving us `16 * 3.2 = 51.2 TB/s`, which with 128 nodes is again 400GB/s.
-
-Thus if we bisect our nodes in any way, we will have 400GB/s per GPU between them. Every component has exactly the requisite bandwidth to ensure the fat tree.
+对题目给的数组，`B=4096 * 65536 * 2=512MB`，因此总时间 `536e6 * (8 - 1) / 3.6e12 = 1.04ms`。这个规模可能开始被延迟影响，所以实践中可能更慢（实际大约 1.5ms）。
 
 {% enddetails %}
 
-**Question 2 [Scaling to a larger DGX pod]:** Say we wanted to train on 2048 GPUs instead of 1024. What would be the simplest/best way to modify the above DGX topology to handle this? What about 4096? *Hint: there’s no single correct answer, but try to keep costs down. Keep link capacity in mind. [This](https://docs.nvidia.com/dgx-superpod-reference-architecture-dgx-h100.pdf) documentation may be helpful.*
+## 跨节点网络 {#beyond-the-node-level}
 
-{% details Click here for the answer. %}
+出了 node 之后，GPU 网络的拓扑就不那么“标准化”了。NVIDIA 提供了一套 [DGX SuperPod 参考架构](https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-h100/latest/network-fabrics.html)：用 InfiniBand 把比单个 node 更大的 GPU 集群连起来；但不同用户/云厂商会按自己的需求做定制。<d-footnote>例如，Meta 训练 LLaMA-3 的数据中心网络就和这套参考架构差别很大：他们用以太网、三层交换结构，并且顶层交换机是 oversubscribed 的。</d-footnote>
 
-**Answer:** One option would be to keep the SU structure intact (32 nodes under 8 switches) and just add more of them with more top-level switches. We’d need 2x more spine switches, so we’d have 8 SUs with 32 spine switches giving us enough bandwidth.
+下面是一个“参考版” 1024 张 H100 的系统示意图：底层每个方框是一个 8xH100 node，包含 8 张 GPU、8 张 400Gbps 的 CX7 NIC（每 GPU 一张），以及 4 个 NVSwitch。
 
-One issue with this is that we only have 64 ports per leaf switch, and we’re already using all of them in the above diagram. But instead it’s easy to do 1x 400 Gbps NDR cable per spine instead of 2x, which gives the same total bandwidth but saves us some ports.
+{% include figure.liquid path="assets/gpu/h100-superpod.png" class="img-fluid" caption="<b>图：</b> 1024 张 H100 的 DGX SuperPod 参考架构：128 个 node（有时是 127），每个 node 有 8 张 H100，通过 InfiniBand scale-out 网络互联。每 32 个 node（256 张 GPU）称为一个 Scalable Unit（SU）。leaf 与 spine 两层 IB 交换机提供了足够带宽，从而在 node 之间实现 full bisection bandwidth。" %}
 
-For 4096 GPUs, we actually run out of ports, so we need to add another level of indirection, that is to say, another level in the hierarchy. NVIDIA calls these "core switches", and builds a 4096 GPU cluster with 128 spine switches and 64 core switches. You can do the math to show that this gives enough bandwidth.
+**Scalable Units：** 每 32 个 node 组成一个 “Scalable Unit”（SU），它们挂在同一组 8 个 leaf InfiniBand 交换机下面。这个 SU 一共 256 张 GPU：每 node 有 4 个 NVSwitch；每 SU 有 8 个 IB leaf 交换机。图中的线缆都是 InfiniBand NDR（50GB/s 全双工），交换机是 64 口 NDR IB（每口也是 50GB/s）。*注意：IB 交换机的带宽是 NVSwitch 的 2 倍（64 个 400Gbps 端口）。*
+
+**SuperPod：** 整个 SuperPod 会用 16 个顶层 “spine” IB 交换机把 4 个 SU 连起来，得到 1024 张 GPU。这样总共有 512 个 node 级 NVSwitch、32 个 leaf IB 交换机、16 个 spine IB 交换机，总计 512 + 32 + 16 = 560 个交换机。每组 256 张 GPU（32 个 node）有 8 个 leaf 交换机；所有 leaf 都连到所有 spine。
+
+**我们有多少带宽？** 这张 InfiniBand 网络（也叫 “scale-out network”）的整体拓扑是 **胖树（fat tree）**。线缆与交换机的配置保证：在 node 之上有 full bisection bandwidth（这里每 node 400GB/s）。也就是说，如果你把 node 对半切开，每个 node 都能同时以 400GB/s 向另一半的 node 出站。更关键的是：这意味着在 scale-out 网络里，AllReduce 带宽应该大致是常数！虽然实际实现不一定这么做，但你可以想象：在 fat tree 上总能构造出一个包含所有 node 的 ring，然后在 ring 上做规约。
+
+| 层级 | GPU 数 | 每单元交换机数量 | 交换机类型 | 每单元总带宽（TB/s，全双工） | GPU↔GPU 带宽（GB/s，全双工） | 胖树带宽（GB/s，全双工） |
+| :--: | :----: | :--------------: | :--------: | :--------------------------: | :--------------------------: | :-----------------------: |
+| Node  |   8   |        4         |    NVL     |            3.6               |             450              |           450            |
+| Leaf  |  256  |        8         |     IB     |            12.8              |              50              |           400            |
+| Spine | 1024  |        16        |     IB     |            51.2              |              50              |           400            |
+
+对比之下，TPU v5p 每条链路的出站带宽约 90GB/s，3D torus 三个轴加起来约 540GB/s 出站带宽。它不是 point-to-point，所以只能用于受限、规整的通信模式，但它能给出更高的 TPU↔TPU 带宽，并且可以扩展到非常大的拓扑（至少可到 8960 张 TPU）。
+
+GPU 的交换网络在理论上也可以通过增加更多交换机或更多层级扩展到任意规模，但代价是：更高延迟、更贵的交换机。
+
+<p markdown=1 class="takeaway">**要点：**在 H100 node 内，每张 GPU 在胖树意义上有 450GB/s 的带宽；出了 node 之后，node↔node 带宽降到 400GB/s。这个差异对后面的通信原语会非常关键。</p>
+
+**GB200 NVL72：** 最近 NVIDIA 推出了 GB200 NVL72：把 72 张 GPU 放进同一个 NVLink domain，并给到完整的 900GB/s GPU↔GPU 带宽。之后还能把这些 domain 通过 SuperPod 方式连成更大的集群，并提供按比例更高（9 倍）的 IB fat tree 带宽。拓扑示意图如下：
+
+{% include figure.liquid path="assets/gpu/gb200-superpod.png" class="img-fluid" caption="<b>图：</b> 576 张 GPU 的 GB200 DGX SuperPod 示例。底层每个机柜包含 72 张 GB200 GPU。" %}
+
+如果统计单个 node 的出站带宽（上图橙色线），可以得到：到 leaf 层的带宽是 `4 * 18 * 400 / 8 = 3.6TB/s`，比 H100 的 400GB/s 高 9 倍（这也符合 node 内 GPU 数量是 9 倍）。这意味着：node 级出站带宽的“临界值”被大幅抬高，而跨 node 的 collective 带宽确实可能比 node 内更低。更多讨论见[附录 A](#appendix-a-how-does-this-change-with-gb200)。
+
+|   node 类型   | 每 node GPU 数 | 每 GPU 出站带宽 | 每 node 出站带宽 |
+| :-----------: | :------------: | :-------------: | :--------------: |
+|      H100     |       8        |      450e9      |       400e9      |
+|      B200     |       8        |      900e9      |       400e9      |
+|  GB200 NVL72  |      72        |      900e9      |      3600e9      |
+
+<p markdown=1 class="takeaway">**要点：**GB200 NVL72 SuperPod 把 node 的规模和出站带宽都大幅提高，从而显著改变我们的屋顶线。</p>
+
+### 练习题 3：跨节点网络 {#quiz-3-beyond-the-node-level}
+
+**问题 1 [胖树拓扑]：** 基于上面 DGX H100 的图，计算整个 1024 GPU pod 在 node 层级的二分带宽。说明每条链路的带宽为什么选成这样，才能保证 full bisection bandwidth。*提示：同时算链路带宽与交换机带宽。*
+
+{% details 点此查看答案 %}
+
+**答案：** 我们逐层算：
+
+* 首先，每个 node 有 8 根 400Gbps 的 NDR IB 线连到 leaf，因此每 node 到 leaf 的带宽是 `8 * 400 / 8 = 400 GB/s`。每个 leaf 交换机有 64 个 400Gbps 端口，因此总带宽是 3.2TB/s；但对一个 SU 来说，我们只用其中 32 个端口做 ingress，因此对 32 个 node 的总带宽是 `32 * 400 / 8 = 12.8TB/s`，折回每 node 仍是 400GB/s。
+* 到 spine 层：每个 SU 通过 `8 * 16 * 2` 根 400Gbps NDR IB 线连到 spine，因此每 SU 到 spine 的带宽是 `8 * 16 * 2 * 400 / 8 = 12.8 TB/s`，折回每 node 仍是 400GB/s。spine 交换机有 16 个，每个 3.2TB/s，总计 `16 * 3.2 = 51.2 TB/s`；分摊到 128 个 node 仍是 400GB/s。
+
+所以无论你怎么二分 node，二分后的两边之间都能提供每 node 400GB/s 的带宽。整个系统的每一层部件都刚好配置到能撑住这棵胖树。
 
 {% enddetails %}
 
-## How Do Collectives Work on GPUs?
+**问题 2 [扩到更大规模]：** 如果我们想训练 2048 张 GPU（而不是 1024），最简单/最合理的方式是什么？4096 呢？*提示：没有唯一正确答案，但尽量控制成本；注意端口数限制。NVIDIA 的这份文档可能有帮助：<a href='https://docs.nvidia.com/dgx-superpod-reference-architecture-dgx-h100.pdf'>链接</a>。*
 
-GPUs can perform all the same collectives as TPUs: ReduceScatters, AllGathers, AllReduces, and AllToAlls. Unlike TPUs, the way these work changes depending on whether they’re performed at the node level (over NVLink) or above (over InfiniBand). These collectives are implemented by NVIDIA in the [NVSHMEM](https://developer.nvidia.com/nvshmem) and [NCCL](https://developer.nvidia.com/nccl) (pronounced "nickel") libraries. NCCL is open-sourced [here](https://github.com/NVIDIA/nccl). While NCCL uses a variety of implementations depending on latency requirements/topology ([details](https://github.com/NVIDIA/nccl/issues/1415#issuecomment-2310650081)), from here on, we’ll discuss a theoretically optimal model over a switched tree fabric.
+{% details 点此查看答案 %}
 
-### Intra-node collectives
+**答案：** 一种做法是保持 SU 不变（32 个 node 挂在 8 个 leaf switch 下），然后多加 SU 并增加顶层 switch。2048 张 GPU 需要 8 个 SU；spine switch 数量也需要翻倍到 32 才能提供足够带宽。
 
-**AllGather or ReduceScatter:** For an AllGather or ReduceScatter at the node level, you can perform them around a ring just like a TPU, using the full GPU-to-GPU bandwidth at each hop. Order the GPUs arbitrarily and send a portion of the array around the ring using the full GPU-to-GPU bandwidth.<d-footnote>You can also think of each GPU sending its chunk of size $\text{bytes} / N$ to each of the other $N - 1$ GPUs, for a total of $(N - 1) * N * bytes / N$ bytes communicated, which gives us the same answer.</d-footnote> The cost of each hop is $T_\text{hop} = \text{bytes} / (N * \text{GPU egress bandwidth})$, so the overall cost is
+问题是：leaf switch 只有 64 个端口，而上面那张图里端口已经用满。一个折中办法是：每个 spine 只用 1 根 400Gbps NDR 线（而不是 2 根），这样总带宽不变，但能省端口。
+
+到 4096 张 GPU 时，我们会真正“端口不够用”，需要再加一层层级（更多 indirection）。NVIDIA 把这一层叫 “core switches”，他们的 4096 GPU 集群用 128 个 spine switch + 64 个 core switch。你可以自己算一下，会发现这样带宽是够的。
+
+{% enddetails %}
+
+## GPU 上的集合通信怎么跑？ {#how-do-collectives-work-on-gpus}
+
+GPU 能做的 collectives 和 TPU 一样：ReduceScatter、AllGather、AllReduce、AllToAll。不同之处在于：GPU 的这些操作会因为“发生在 node 内（NVLink）还是跨 node（InfiniBand）”而有不同特性。这些 collectives 主要由 NVIDIA 的 [NVSHMEM](https://developer.nvidia.com/nvshmem) 与 [NCCL](https://developer.nvidia.com/nccl)（读作 “nickel”）库实现；NCCL 已开源在[这里](https://github.com/NVIDIA/nccl)。NCCL 会根据延迟需求与拓扑选择不同实现（细节见<a href='https://github.com/NVIDIA/nccl/issues/1415#issuecomment-2310650081'>链接</a>）。从这里开始，我们主要用一个在交换树形网络上“理论最优”的模型来讨论。
+
+### 节点内集合通信 {#intra-node-collectives}
+
+**AllGather / ReduceScatter：** 在 node 内做 AllGather 或 ReduceScatter，你可以像 TPU 一样用 ring：把 GPU 任意排成环，然后让数组的一部分沿环传一圈，每一跳都用满 GPU↔GPU 带宽。<d-footnote>也可以这样想：每张 GPU 把自己大小为 $\text{bytes}/N$ 的 shard 发给另外 $N-1$ 张 GPU，总通信量是 $(N - 1) * N * \text{bytes} / N$，算出来是同一个答案。</d-footnote>每跳的成本是 $T_\text{hop} = \text{bytes} / (N \cdot \text{GPU egress bandwidth})$，因此总成本：
 
 $$T_\text{AG or RS comms} = \frac{\text{bytes} \cdot (N - 1)}{N \cdot \text{GPU egress bandwidth}} \rightarrow \frac{\text{bytes}}{\text{GPU egress bandwidth}}$$
 
-You’ll note this is exactly the same as on a TPU. For an AllReduce, you can combine an RS + AG as usual for twice the cost.
+你会发现它和 TPU 的结论完全一样。AllReduce 则仍然可以用 RS + AG 组合实现，因此成本约是上面的 2 倍。
 
-{% include figure.liquid path="assets/gpu/all-gather.gif" class="img-fluid" caption="<b>Figure:</b> bandwidth-optimal 1D ring AllGather algorithm. For B bytes, this sends B / X bytes over the top-level switches X - 1 times." %}
+{% include figure.liquid path="assets/gpu/all-gather.gif" class="img-fluid" caption="<b>图：</b> 带宽最优的 1D ring AllGather。对大小为 B bytes 的数组，它会让 B/X bytes 在顶层交换机上走 X-1 次。" %}
 
-If you’re concerned about latency (e.g. if your array is very small), you can do a tree reduction, where you AllReduce within pairs of 2, then 4, then 8 for a total of $\log(N)$ hops instead of $N - 1$, although the total cost is still the same.
+如果你更担心延迟（比如数组很小），也可以做树状规约：先两两 AllReduce，再四四 AllReduce，再八八 AllReduce，总共 $\log(N)$ 跳而不是 $N-1$ 跳；不过总通信量并不会变小。
 
-<p markdown=1 class="takeaway">**Takeaway:** the cost to AllGather or ReduceScatter an array of B bytes within a single node is about $T_\text{comms} = B * (8 - 1) / (8 * W_\text{GPU egress}) \approx B / W_\text{GPU egress}$. This is theoretically around $B  / \text{450e9}$ on an H100 and $B / \text{900e9}$ on a B200. An AllReduce has 2x this cost unless in-network reductions are enabled.</p>
+<p markdown=1 class="takeaway">**要点：**在单个 node 内，对大小为 B bytes 的数组做 AllGather 或 ReduceScatter，通信成本大约是 $T_\text{comms} = B * (8 - 1) / (8 * W_\text{GPU egress}) \approx B / W_\text{GPU egress}$。理论上 H100 约是 $B/\text{450e9}$，B200 约是 $B/\text{900e9}$。AllReduce 若不开启 in-network reductions，则成本约为 2 倍。</p>
 
-<b markdown=1 style="color: #57cf57;">Pop Quiz 1 [AllGather time]:</b> Using an 8xH100 node with 450 GB/s full-duplex bandwidth, how long does AllGather(bf16[B<sub>X</sub>, F]) take? Let $B=1024$, $F=16,384$.
+<b markdown=1 style="color: #57cf57;">随堂小测 1 [AllGather 时间]：</b> 8xH100 node、450 GB/s 全双工带宽下，AllGather(bf16[B<sub>X</sub>, F]) 大概要多久？令 $B=1024$、$F=16,384$。
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** We have a total of $2 \cdot B \cdot F$ bytes, with 450e9 unidirectional bandwidth. This would take roughly $T_\text{comms} = (2 \cdot B \cdot F) / \text{450e9}$, or more precisely $(2 \cdot B \cdot F \cdot (8 - 1)) / (8 \cdot \text{450e9})$. Using the provided values, this gives us roughly $(2 \cdot 1024 \cdot 16384) / \text{450e9} = \text{75us}$, or more precisely, $\text{65us}$.
+**答案：** 总字节数是 $2 \cdot B \cdot F$，单向带宽是 450e9。因此粗估 $T_\text{comms} = (2 \cdot B \cdot F)/\text{450e9}$；更精确的写法是 $(2 \cdot B \cdot F \cdot (8 - 1))/(8 \cdot \text{450e9})$。代入得 $(2 \cdot 1024 \cdot 16384)/\text{450e9} \approx \text{75us}$，更精确约 $\text{65us}$。
 
 {% enddetails %}
 
-**AllToAlls:** GPUs within a node have all-to-all connectivity, which makes AllToAlls, well, quite easy. Each GPU just sends directly to the destination node. Within a node, for B bytes, each GPU has $B / N$ bytes and sends $(B / N^2)$ bytes to $N - 1$ target nodes for a total of
+**AllToAll：** node 内 GPU 是全互联的，所以 AllToAll 就……很直观：每张 GPU 直接把数据发到目标 GPU。对于总计 B bytes 的数组，每张 GPU 持有 $B/N$ bytes，并向 $N-1$ 个目标各发 $B/N^2$ bytes，总通信时间：
 
 $$T_\text{AllToAll comms} = \frac{B \cdot (N - 1)}{W \cdot N^2} \approx \frac{B}{W \cdot N}$$
 
-Compare this to a TPU, where the cost is $B / (4W)$. Thus, within a single node, we get a 2X theoretical speedup in runtime ($B / 4W$ vs. $B / 8W$).
+对比 TPU：TPU 上的成本是 $B/(4W)$。因此在单 node 内，GPU 理论上能快 2 倍（$B/4W$ vs $B/8W$）。
 
-For Mixture of Expert (MoE) models, we frequently want to do a *sparse or ragged AllToAll,* where we guarantee at most $k$ of $N$ shards on the output dimension are non-zero, that is to say $T_\text{AllToAll} \rightarrow K[B, N]$ where at most $k$ of $N$ entries on each axis are non-zero. The cost of this is reduced by $k/N$, for a total of about $\min(k/N, 1) \cdot B / (W \cdot N)$. For an MoE, we often pick the non-zero values independently at random, so there's some chance of having fewer than $k$ non-zero, giving us approximately
-$(N-1)/N \cdot \min(k/N, 1) \cdot B / (W \cdot N)$.<d-footnote>The true cost is actually $$(1 - \left(\frac{Z - 1}{Z}\right)^K) \cdot \frac{Z - 1}{Z}$$ the expected number of distinct outcomes in $K$ dice rolls, but it is very close to the approximation given. See the Appendix for more details.</d-footnote>
+对 MoE（Mixture-of-Experts）模型，我们常做 *稀疏/不规则（ragged）AllToAll*：保证输出维的 N 个 shard 里最多只有 $k$ 个非零，也就是 $T_\text{AllToAll} \rightarrow K[B, N]$（每个轴上最多 $k$ 个非零）。这样成本会按 $k/N$ 下降，整体大约是 $\min(k/N, 1) \cdot B/(W \cdot N)$。对 MoE 来说，非零位置通常是独立随机采样的，所以有一定概率实际少于 $k$ 个非零，于是期望更接近：
+$$(N-1)/N \cdot \min(k/N, 1) \cdot B / (W \cdot N).$$
+<d-footnote>严格的期望其实是：$$(1 - \left(\frac{Z - 1}{Z}\right)^K) \cdot \frac{Z - 1}{Z}$$（即 K 次掷骰子里“不同结果”的期望数量），但它和上面的近似非常接近。更多见附录。</d-footnote>
 
-<b markdown=1 style="color: #c55404ff;">Pop Quiz 2 [AllToAll time]:</b> Using an 8xH100 node with 450 GB/s unidirectional bandwidth, how long does AllToAll<sub>X->N</sub>(bf16[B<sub>X</sub>, N]) take? What if we know only 4 of 8 entries will be non-zero?
+<b markdown=1 style="color: #c55404ff;">随堂小测 2 [AllToAll 时间]：</b> 8xH100 node、单向带宽 450 GB/s 下，AllToAll<sub>X->N</sub>(bf16[B<sub>X</sub>, N]) 大概要多久？如果已知 8 个里只有 4 个 entry 非零呢？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** From the above, we know that in the dense case, the cost is $B \cdot (N-1) / (W \cdot N^2)$, or $B / (W \cdot N)$. If we know only $\frac{1}{2}$ the entries will be non-padding, we can send $B \cdot k/N / (W \cdot N) = B / (2 \cdot W \cdot N)$, roughly half the overall cost.
+**答案：** 稠密情形下，成本是 $B \cdot (N-1)/(W \cdot N^2)$，也就是 $B/(W \cdot N)$。如果只有一半 entry 非 padding，可以发 $B \cdot (k/N)/(W \cdot N) = B/(2 \cdot W \cdot N)$，大约把成本砍半。
 
 {% enddetails %}
 
-<p markdown=1 class="takeaway">**Takeaway:** The cost of an AllToAll on an array of $B$ bytes on GPU within a single node is about $T_\text{comms} = (B \cdot (8 - 1)) / (8^2 \cdot W_\text{GPU egress}) \approx B / (8 \cdot W_\text{GPU egress})$. For a ragged (top-$k$) AllToAll, this is decreased further to $(B \cdot k) / (64 \cdot W_\text{GPU egress})$.</p>
+<p markdown=1 class="takeaway">**要点：**在单个 node 内，对大小为 $B$ bytes 的数组做 AllToAll，通信成本大约是 $T_\text{comms} = (B \cdot (8 - 1)) / (8^2 \cdot W_\text{GPU egress}) \approx B / (8 \cdot W_\text{GPU egress})$。对 ragged（top-$k$）AllToAll，还会进一步降为 $(B \cdot k) / (64 \cdot W_\text{GPU egress})$。</p>
 
-**Empirical measurements:** here is an empirical measurement of AllReduce bandwidth over an 8xH100 node. The Algo BW is the measured bandwidth (bytes / runtime) and the Bus BW is calculated as $2 \cdot W \cdot (8 - 1) / 8$, theoretically a measure of the actual link bandwidth. You’ll notice that we do achieve close to 370GB/s, less than 450GB/s but reasonably close, although only around 10GB/device. This means although these estimates are theoretically correct, it takes a large message to realize it.
+**实测：**下面是 8xH100 node 上 AllReduce 带宽的实测。Algo BW 是测得的带宽（bytes/runtime）；Bus BW 按 $2 \cdot W \cdot (8 - 1)/8$ 计算，理论上代表真实链路带宽。你会看到：我们确实能接近 370GB/s（低于宣称的 450GB/s，但也不算离谱）；不过这需要非常大的消息（每设备 ~10GB）才能接近。这说明：即使理论估算方向正确，要把它“跑出来”也需要足够大的消息。
 
-{% include figure.liquid path="assets/gpu/gpu-all-reduce-bw.png" class="img-fluid" caption="<b>Figure:</b> AllReduce throughput for an 8xH100 node with SHARP disabled. The blue curve is the empirical link bandwidth, calculated as $2 * \text{bytes} * (N - 1) / (N * \text{runtime})$ from the empirical measurements. Note that we do not get particularly close to the claimed bandwidth of 450GB/s, even with massive 10GB arrays." %}
+{% include figure.liquid path="assets/gpu/gpu-all-reduce-bw.png" class="img-fluid" caption="<b>图：</b> 8xH100 node（SHARP 关闭）上的 AllReduce 吞吐。蓝线是按 $2 * \text{bytes} * (N - 1) / (N * \text{runtime})$ 从实测数据反推的链路带宽。注意：即使数组大到每设备 10GB，我们也很难逼近宣称的 450GB/s。" %}
 
-This is a real problem, since it meaningfully complicates any theoretical claims we can make, since e.g. even an AllReduce over a reasonable sized array, like LLaMA-3 70B’s MLPs (of size `bf16[8192, 28672]`, or with 8-way model sharding, `bf16[8192, 3584] = 58MB`) can achieve only around 150GB/s compared to the peak 450GB/s. By comparison, TPUs achieve peak bandwidth at much lower message sizes (see Appendix B).
+这在理论分析上是个真实的麻烦：比如对一个还算“合理大小”的数组做 AllReduce（例如 LLaMA-3 70B 的 MLP，大小是 `bf16[8192, 28672]`；如果做 8 路模型分片则是 `bf16[8192, 3584] = 58MB`），它的带宽只能到 ~150GB/s，而不是峰值 450GB/s。对比之下，TPU 在更小的消息规模就能接近峰值带宽（见附录 B）。
 
-<p markdown=1 class="takeaway">**Takeaway:** although NVIDIA claims bandwidths of about 450GB/s over an H100 NVLink, it is difficult in practice to exceed 370 GB/s, so adjust the above estimates accordingly.</p>
+<p markdown=1 class="takeaway">**要点：**虽然 NVIDIA 宣称 H100 NVLink 带宽约 450GB/s，但实践里很难超过 370GB/s；做估算时要把这一点考虑进去。</p>
 
-**In network reductions:** Since the Hopper generation, NVIDIA switches have supported ["SHARP" (Scalable Hierarchical Aggregation and Reduction Protocol)](https://developer.nvidia.com/blog/advancing-performance-with-nvidia-sharp-in-network-computing/) which allows for "in-network reductions". This means *the network switches themselves* can do reduction operations and multiplex or "MultiCast" the result to multiple target GPUs:
+**In-network reductions：** 从 Hopper 开始，NVIDIA 的交换机支持 [“SHARP”（Scalable Hierarchical Aggregation and Reduction Protocol）](https://developer.nvidia.com/blog/advancing-performance-with-nvidia-sharp-in-network-computing/)，可以做 “in-network reductions”。也就是：*交换机自己*能做规约，并把结果 multiplex / multicast 给多个目标 GPU：
 
-{% include figure.liquid path="assets/gpu/sharp-algorithm.png" class="img-fluid" caption="<b>Figure:</b> an AllReduce without SHARP has 2x the theoretical cost because it has to pass through each GPU twice. In practice, speedups are only about 30% (from NCCL 2.27.5)." %}
+{% include figure.liquid path="assets/gpu/sharp-algorithm.png" class="img-fluid" caption="<b>图：</b> 不开 SHARP 的 AllReduce 理论成本是 2 倍，因为数据要“穿过每张 GPU 两次”。实测里，加速通常只有 ~30%（来自 NCCL 2.27.5）。" %}
 
-Theoretically, this close to halves the cost of an AllReduce, since it means each GPU can send its data to a top-level switch which itself performs the reduction and broadcasts the result to each GPU without having to egress each GPU twice, while also reducing network latency.
+从理论上看，这几乎能把 AllReduce 成本砍半：每张 GPU 把数据发到顶层交换机，交换机完成规约并广播结果，就不需要每张 GPU 出站两次；同时也能降低网络延迟。
 
 $$T_\text{SHARP AR comms} = \frac{\text{bytes}}{\text{GPU egress bandwidth}}$$
 
-Note that this is exact and not off by a factor of $1/N$, since each GPU egresses $B \cdot (N - 1) / N$ first, then receives the partially reduced version of its local shard (ingress of $B/N$), finishes the reductions, then egresses $B/N$ again, then ingresses the fully reduced result (ingress of $B \cdot (N - 1) / N$), resulting in exactly $B$ bytes ingressed.
+注意这个式子没有 $1/N$ 的系数：因为每张 GPU 先出站 $B \cdot (N-1)/N$，再入站一份“部分规约”的本地 shard（$B/N$），完成剩余规约后再出站 $B/N$，最后入站完整结果（$B \cdot (N-1)/N$）；总入站刚好是 $B$。
 
-However, in practice we see about a 30% increase in bandwidth with SHARP enabled, compared to the predicted 75%. This gets us up merely to about 480GB/s effective collective bandwidth, not nearly 2x.
+但实践里，开 SHARP 的带宽提升大约只有 30%，而不是理论预测的 75%。也就是：有效 collective 带宽只到 ~480GB/s，并没有接近 2 倍。
 
-{% include figure.liquid path="assets/gpu/sharp-all-reduce-cost.png" class="img-fluid" caption="<b>Figure:</b> empirical measurements of AllReduce algo bandwidth with and without NVIDIA SHARP enabled within a node. The gains amount to about 30% throughput improvement at peak, even though algorithmically it ought to be able to achieve closer to a 75% gain." %}
+{% include figure.liquid path="assets/gpu/sharp-all-reduce-cost.png" class="img-fluid" caption="<b>图：</b> node 内开启/关闭 SHARP 的 AllReduce algo 带宽实测。峰值吞吐提升约 30%，尽管从算法上看本应更接近 75%。" %}
 
-<p markdown=1 class="takeaway">**Takeaway:** in theory, NVIDIA SHARP (available on most NVIDIA switches) should reduce the cost of an AllReduce on $B$ bytes from about $2 * B / W$ to $B / W$. However, in practice we only see a roughly 30% improvement in bandwidth. Since pure AllReduces are fairly rare in LLMs, this is not especially useful.</p>
+<p markdown=1 class="takeaway">**要点：**理论上，NVIDIA SHARP（大多数 NVIDIA 交换机可用）可以把 AllReduce 的成本从约 $2B/W$ 降到 $B/W$；但实践里带宽提升只有 ~30%。由于 LLM 中“纯 AllReduce”并不算特别常见，因此它并没有想象中那么关键。</p>
 
-### Cross-node collectives
+### 跨节点集合通信 {#cross-node-collectives}
 
-When we go beyond the node-level, the cost is a bit more subtle. When doing a reduction over a tree, you can think of reducing from the bottom up, first within a node, then at the leaf level, and then at the spine level, using the normal algorithm at each level. For an AllReduce especially, you can see that this allows us to communicate less data overall, since after we AllReduce at the node level, we only have to egress $B$ bytes up to the leaf instead of $B * N$.
+走出 node 后，成本会更微妙一些。对树状规约，你可以把它理解成“自底向上”：先在 node 内规约，再到 leaf 层规约，再到 spine 层规约——每一层都用类似算法。尤其对 AllReduce，你会发现这样做能减少总体通信量：因为 node 内 AllReduce 完后，往上只需要出站 $B$ bytes，而不是 $B \cdot N$。
 
-**How costly is this?** To a first approximation, because we have full bisection bandwidth, the cost of an AllGather or ReduceScatter is roughly the buffer size in bytes divided by the node egress bandwidth (400GB/s on H100) *regardless of any of the details of the tree reduction.*
+**到底有多贵？** 一阶近似下，因为我们有 full bisection bandwidth，AllGather 或 ReduceScatter 的成本大致就是：buffer 的 bytes 除以 node 出站带宽（H100 上 400GB/s），*几乎与树的细节无关*：
 
 $$T_\text{AG or RS comms} = \frac{\text{bytes}}{W_\text{node egress}} \underset{H100}{=} \frac{\text{bytes}}{\text{400e9}}$$
 
-where $W_\text{node}$ egress is generally 400GB/s for the above H100 network (8x400Gbps IB links egressing each node). The cleanest way to picture this is to imagine doing a ring reduction over *every node in the cluster*. Because of the fat tree topology, we can always construct a ring with $W_\text{node}$ egress between any two nodes and do a normal reduction. The node-level reduction will (almost) never be the bottleneck because it has a higher overall bandwidth and better latency, although in general the cost is
+你可以把它想象成：我们在整个集群的 *所有 node* 上做一次 ring reduction。由于 fat tree 拓扑，我们总能构造一个 ring，并且保证任意两 node 之间都有 $W_\text{node}$ 的出站带宽，因此可以像在 ring 上做普通规约一样。node 内规约几乎不会成为瓶颈，因为 node 内带宽更高、延迟更低；不过一般地总成本仍是：
 
 $$T_\text{total} = \max(T_\text{comms at node}, T_\text{comms in scale-out network}) = \max\left[\frac{\text{bytes}}{W_\text{GPU egress}}, \frac{\text{bytes}}{W_\text{node egress}}\right]$$
 
-{% details You can see a more precise derivation here. %}
+{% details 这里给出一个更精确的推导。 %}
 
-We can be more precise in noting that we are effectively doing a ring reduction at each layer in the network, which we can mostly overlap, so we have:
+更精确地说，我们等价在网络的每一层都做了一次 ring reduction；这些 reduction 可以在一定程度上重叠。因此：
 
 $$T_\text{AG or RS comms} = \text{bytes} \cdot max_\text{depth i}\left[\frac{D_i - 1}{D_i \cdot W_\text{link i}}\right]$$
 
-where $D_i$ is the degree at depth $i$ (the number of children at depth $i$), $W_\text{link i}$ is the bandwidth of the link connecting each child to node $i$.
+其中 $D_i$ 是第 $i$ 层的度（degree，也就是该层节点的 child 数），$W_\text{link i}$ 是把 child 连接到第 $i$ 层节点的链路带宽。
 
-Using this, we can calculate the available AllGather/AllReduce bandwidth as $min_\text{depth i}(D_i * W_\text{link i} / (D_i - 1))$ for a given topology. In the case above, we have:
+因此某个拓扑下可用的 AllGather/AllReduce 带宽大致是 $min_\text{depth i}(D_i \cdot W_\text{link i} / (D_i - 1))$。对上面的拓扑：
 
-* **Node:** $D_\text{node}$ = 8 since we have 8 GPUs in a node with Wlink i = 450GB/s. Thus we have an AG bandwidth of `450e9 * 8 / (8 - 1) = 514GB/s`.
-* **Leaf:** $D_\text{leaf}$ = 32 since we have 32 nodes in an SU with Wlink i = 400GB/s (8x400Gbps IB links). Thus our bandwidth is `400e9 * 32 / (32 - 1) = 413GB/s`.
-* **Spine:** $D_\text{spine}$ = 4 since we have 4 SUs with $W_\text{link i}$ = 12.8TB/s (from `8 * 16 * 2 * 400Gbps` links above). Our bandwidth is `12.8e12 * 4 / (4 - 1) = 17.1TB/s`.
+* **Node：** $D_\text{node}=8$（每 node 8 张 GPU），$W_\text{link}=450GB/s$，因此 AG 带宽 `450e9 * 8 / (8 - 1) = 514GB/s`。
+* **Leaf：** $D_\text{leaf}=32$（每个 SU 32 个 node），$W_\text{link}=400GB/s$（8 条 400Gbps IB），因此带宽 `400e9 * 32 / (32 - 1) = 413GB/s`。
+* **Spine：** $D_\text{spine}=4$（4 个 SU），$W_\text{link}=12.8TB/s`（来自上面 `8 * 16 * 2 * 400Gbps`），因此带宽 `12.8e12 * 4 / (4 - 1) = 17.1TB/s`。
 
-Hence our overall AG or RS bandwidth is `min(514GB/s, 413GB/s, 17.1TB/s) = 413GB/s` at the leaf level, so in practice $T_\text{AG or RS comms} = B / \text{413GB/s}$, i.e. we have about 413GB/s of AllReduce bandwidth even at the highest level. For an AllReduce with SHARP, it will be slightly lower than this (around 400GB/s) because we don’t have the $(N - 1) / N$ factor. Still, 450GB/s and 400GB/s are close enough to use as approximations.
+因此整体 AG/RS 的带宽是 `min(514GB/s, 413GB/s, 17.1TB/s) = 413GB/s`（leaf 限制）。所以实践里 $T_\text{AG or RS comms} \approx B/\text{413GB/s}$：即使到最顶层，你仍然有约 413GB/s 的 AllReduce/AllGather 带宽。对带 SHARP 的 AllReduce，它会稍微低一点（~400GB/s），因为没有 $(N-1)/N$ 这个因子。但 450GB/s 与 400GB/s 足够接近，作为估算是可以用的。
 
 {% enddetails %}
 
-**Other collectives:** AllReduces are still 2x the above cost unless SHARP is enabled. NVIDIA sells SHARP-enabled IB switches as well, although not all providers have them. AllToAlls do change quite a bit cross-node, since they aren't "hierarchical" in the way AllReduces are. If we want to send data from every GPU to every other GPU, we can't use take advantage of the full bisection bandwidth at the node level. That means if we have an N-way AllToAll that spans $M = N / 8$ nodes, the cost is
+**其他 collectives：** AllReduce 若不开 SHARP，仍然是上面成本的 2 倍。NVIDIA 也卖支持 SHARP 的 IB 交换机，但并非所有数据中心都会配。AllToAll 跨 node 时变化更大，因为它不像 AllReduce 那样“层级化”地受益。若我们要让每张 GPU 把数据发给每一张 GPU，就无法利用 node 层的 full bisection bandwidth。对一个跨 $M=N/8$ 个 node 的 N 路 AllToAll，其成本：
 
 $$T_\text{AllToAll comms} = \frac{B \cdot (M - 1)}{M^2 \cdot W_\text{node egress}} \approx \frac{B}{M \cdot W_\text{node egress}}$$
 
-which effectively has 50GB/s rather than 400GB/s of bandwidth. We go from $B / (8 * \text{450e9})$ within a single H100 node to $B / (2 \cdot \text{400e9})$ when spanning 2 nodes, a more than 4x degradation.
+也就是说它的有效带宽更像 50GB/s，而不是 400GB/s：从单个 H100 node 内的 $B/(8 * \text{450e9})$，到跨 2 个 node 的 $B/(2 * \text{400e9})$，性能恶化超过 4 倍。
 
-Here is a summary of the 1024-GPU DGX H100 SuperPod architecture:
+下面汇总一下 1024 GPU 的 DGX H100 SuperPod：
 
-|   Level   | Number of GPUs | Degree (# Children) | Switch Bandwidth (full-duplex, TB/s) | Cable Bandwidth (full-duplex, TB/s) | Collective Bandwidth (GB/s) |
-| :-------: | :------------: | :-----------------: | :----------------------------------: | :---------------------------------: | :-------------------------: |
-|   Node    |       8        |          8          |                 6.4                  |                 3.6                 |             450             |
-| Leaf (SU) |      256       |         32          |                 25.6                 |                12.8                 |             400             |
-|   Spine   |      1024      |          4          |                 51.2                 |                51.2                 |             400             |
+|   层级   | GPU 数 | 度（子节点数） | 交换机带宽（全双工，TB/s） | 线缆带宽（全双工，TB/s） | collective 带宽（GB/s） |
+| :------: | :----: | :------------: | :------------------------: | :----------------------: | :---------------------: |
+|   Node   |   8    |       8        |            6.4             |           3.6            |          450            |
+| Leaf（SU） |  256  |       32       |            25.6            |           12.8           |          400            |
+|  Spine  |  1024  |       4        |            51.2            |           51.2           |          400            |
 
-We use the term "Collective Bandwidth" to describe the effective bandwidth at which we can egress either the GPU or the node. It’s also the $\text{bisection bandwidth} * 2 / N$.
+这里我们用 “Collective Bandwidth” 表示：GPU 或 node 的有效出站带宽；它也等于 $\text{bisection bandwidth} * 2 / N$。
 
-<p markdown=1 class="takeaway">**Takeaway:** beyond the node level, the cost of an AllGather or ReduceScatter on B bytes is roughly $B / W_\text{node egress}$, which is $B / \text{400e9}$ on an H100 DGX SuperPod, while AllReduces cost twice as much unless SHARP is enabled. The overall topology is a fat tree designed to give constant bandwidth between any two pairs of nodes.</p>
+<p markdown=1 class="takeaway">**要点：**出 node 之后，对大小为 B bytes 的数组做 AllGather 或 ReduceScatter，成本大约是 $B/W_\text{node egress}$（在 H100 DGX SuperPod 上约 $B/\text{400e9}$）；AllReduce 若不开 SHARP 则约为两倍。整体拓扑是一棵胖树，目标是让任意两组 node 之间都能保持近似常数带宽。</p>
 
-**Reductions when array is sharded over a separate axis:** Consider the cost of a reduction like
+**当数组还沿另一条轴分片时的规约：**考虑一个规约操作：
 
 $$\text{AllReduce}_X(A[I_Y, J]\ \{ U_X \})$$
 
-where we are AllReducing over an array that is itself sharded along another axis $Y$. On TPUs, the overall cost of this operation is reduced by a factor of $1 / Y$ compared to the unsharded version since we’re sending $1 / Y$ as much data per axis. On GPUs, the cost depends on which axis is the "inner" one (intra-node vs. inter-node) and whether each shard spans more than a single node. Assuming $Y$ is the inner axis, and the array has $\text{bytes}$ total bytes, the overall cost is reduced effectively by $Y$, but only if $Y$ spans multiple nodes:
+也就是：沿 $X$ 做 AllReduce，但数组本身沿另一条轴 $Y$ 被分片了。在 TPU 上，这个操作相对未分片版本会按 $1/Y$ 缩小，因为每条轴发送的数据少了 $1/Y$。在 GPU 上，成本取决于哪条轴是“内层轴”（node 内 vs. node 间），以及每个 shard 是否跨越了多个 node。假设 $Y$ 是内层轴，数组总大小是 $\text{bytes}$，那么只有当 $Y$ 跨越多个 node 时，你才会真正获得 $Y$ 带来的整体加速：
 
 $$T_\text{comms at node} = \frac{\text{bytes}}{W_\text{GPU egress}} \cdot \frac{1}{\min(Y, D_\text{node})}$$
 
@@ -510,365 +540,369 @@ $$T_\text{comms in scale-out network} = \frac{\text{bytes}}{W_\text{node egress}
 
 $$T_\text{total} = \max(T_\text{comms at node}, T_\text{comms in scale-out network})$$
 
-where N is the number of GPUs and again $D_\text{node}$ is the number of GPUs in a node (the degree of the node). As you can see, if $Y < D_\text{node}$, we get a win at the node level but generally don’t see a reduction in overall runtime, while if $Y > D_\text{node}$, we get a speedup proportional to the number of nodes spanned.
+其中 $D_\text{node}$ 是每个 node 的 GPU 数（node 的度）。你会发现：如果 $Y < D_\text{node}$，node 内成本变小了，但整体运行时间通常不变；而如果 $Y > D_\text{node}$，你会得到与“跨越 node 数量”成比例的加速。
 
-If we want to be precise about the ring reduction, the general rule for a tree AllGather<sub>X</sub>(A<sub>Y</sub> { U<sub>X</sub> }) (assuming Y is the inner axis) is
+如果要更精确地描述 tree 上的 ring reduction，一个一般规则是（假设 $Y$ 是内层轴）：
 
 $$T_\text{AR or RS comms} = \text{bytes} \cdot \max_{\text{depth } i}\left[\frac{D_i - 1}{D_i \cdot \max(Y, S_{i-1}) \cdot W_{\text{link } i}}\right]$$
 
-where $S_i$ is M * N * …, the size of the subnodes below level i in the tree. This is roughly saying that the more GPUs or nodes we span, the greater our available bandwidth is, but only within that node.
+其中 $S_i$ 是树上第 $i$ 层以下子树的规模（例如 M * N * …）。它粗略表达的意思是：你跨越的 GPU/node 越多，可用带宽越大——但这个增益只在对应的那一层里体现。
 
-**Pop Quiz 3 [Sharding along 2 axes]:** Say we want to perform $\text{AllGather}_X(\text{bf16}[D_X, F_Y])$ where $Y$ is the inner axis over a single SU (256 chips). How long will this take as a function of $D$, $F$, and $Y$?
+**随堂小测 3 [沿两条轴分片]：**假设我们在单个 SU（256 张）上做 $\text{AllGather}_X(\text{bf16}[D_X, F_Y])$，其中 $Y$ 是内层轴。这个 AllGather 的时间如何表示成 $D$、$F$、$Y$ 的函数？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** We can break this into two cases, where Y <= 8 and when Y > 8. When $Y <= 8$, we remain bounded by the leaf switch, so the answer is, as usual, $T_\text{comms} = 2 * D * F * (32 - 1) / (32 * 400e9)$. When Y > 8, we have from above, roughly
+**答案：**分两种情况：$Y \le 8$ 和 $Y > 8$。当 $Y \le 8$ 时，我们仍然受 leaf switch 限制，因此仍是经典公式：$T_\text{comms} = 2DF \cdot (32 - 1) / (32 \cdot 400e9)$。当 $Y > 8$ 时，按上面的推导近似：
 
 $$T_\text{comms} = \frac{2 \cdot D \cdot F \cdot 256}{Y \cdot \text{12.8e12}} = \frac{2DF}{Y \cdot \text{50GB/s}}$$
 
-For `D = 8192`, `F = 32,768`, we have:
+例如 `D=8192`、`F=32,768`：
 
-{% include figure.liquid path="assets/gpu/sharded-all-gather-cost.png" class="img-fluid" caption="<b>Figure:</b> theoretical cost of a sharded AllGather as the inner axis spans more nodes." %}
+{% include figure.liquid path="assets/gpu/sharded-all-gather-cost.png" class="img-fluid" caption="<b>图：</b> 当内层轴跨越更多 node 时，分片 AllGather 的理论成本变化。" %}
 
-Note how, if we do exactly 8-way model parallelism, we do in fact reduce the cost of the node-level reduction by 8 but leave the overall cost the same, so it’s free but not helpful in improving overall bandwidth.
-
-{% enddetails %}
-
-<p markdown=1 class="takeaway">**Takeaway:** when we have multiple axes of sharding, the cost of the outer reduction is reduced by a factor of the number of nodes spanned by the inner axis.</p>
-
-### Quiz 4: Collectives
-
-**Question 1 [SU AllGather]:** Consider only a single SU with M nodes and N GPUs per node. Precisely how many bytes are ingressed and egressed by the node level switch during an AllGather? What about the top-level switch?
-
-{% details Click here for the answer. %}
-
-**Answer:** Let’s do this step-by-step, working through the components of the reduction:
-
-1. Each GPU sends $B / MN$ bytes to the switch, for a total ingress of $NB / MN = B / M$ bytes ingress.
-2. We egress the full $B / M$ bytes up to the spine switch.
-3. We ingress $B * (M - 1) / M$ bytes from the spine switch
-4. We egress $B - B / MN$ bytes $N$ times, for a total of $N * (B - B / MN) = NB - B / M$.
-
-The total is $B$ ingress and $BN$ egress, so we should be bottlenecked by egress, and the total time would be $T_\text{AllGather} = BN / W_\text{node} = B / \text{450e9}$.
-
-For the spine switch, the math is actually simpler. We must have $B / M$ bytes ingressed M times (for a total of $B$ bytes), and then $B (M - 1) / M$ egressed $M$ times, for a total of $B * (M - 1)$ out. Since this is significantly larger, the cost is $T_\text{AllGather} = B \cdot (M - 1) / (M \cdot W_\text{node}) = B \cdot (M - 1) / (M \cdot \text{400e9})$.
+注意：如果你恰好做 8 路模型并行，node 内成本确实降低了 8 倍，但总体成本不变——也就是说它“免费”，但并不能改善总体带宽。
 
 {% enddetails %}
 
-**Question 2 [Single-node SHARP AR]:** Consider a single node with N GPUs per node. Precisely how many bytes are ingressed and egressed by the switch during an AllReduce using SHARP (in-network reductions)?
+<p markdown=1 class="takeaway">**要点：**当我们沿多条轴分片时，外层规约的成本会按“内层轴跨越的 node 数量”成比例降低。</p>
 
-{% details Click here for the answer. %}
+### 练习题 4：集合通信 {#quiz-4-collectives}
 
-**Answer:** As before, let’s do this step-by-step.
+**问题 1 [SU 的 AllGather]：**只考虑一个 SU：它有 M 个 node，每个 node 有 N 张 GPU。做一次 AllGather 时，node 级交换机会精确入站/出站多少 bytes？顶层交换机呢？
 
-1. Each GPU sends $B * (N - 1) / N$ bytes, so we have $N * B * (N - 1) / N = B * (N - 1)$ ingressed.
-2. We accumulate the partial sums, and we send back $B / N$ bytes to each GPU, so $N * B / N = B$ bytes egressed.
-3. We do a partial sum on the residuals locally, then send this back to the switch. This is a total of $N * B / N = B$ bytes ingressed.
-4. We capture all the shards and multicast them, sending $B * (N - 1) / N$ to $N$ destinations, for a total of $B * (N - 1) / N * N = B * (N - 1)$ egressed.
+{% details 点此查看答案 %}
 
-Therefore the total is $B * (N - 1) + B = BN$ bytes ingressed and egressed. This supports the overall throughput being exactly $B / W_\text{egress}$.
+**答案：**我们分步骤算：
 
-{% enddetails %}
+1. 每张 GPU 向交换机发送 $B/MN$ bytes，因此入站总量是 $N \cdot B/MN = B/M$。
+2. node 级交换机把完整的 $B/M$ bytes 出站到 spine。
+3. node 级交换机从 spine 入站 $B \cdot (M - 1) / M$ bytes。
+4. node 级交换机向每张 GPU 出站 $B - B/MN$ bytes，共 $N$ 次，因此总出站 $N(B - B/MN) = NB - B/M$。
 
-**Question 3 [Cross-node SHARP AR]:** Consider an array bf16[D<sub>X</sub>, F<sub>Y</sub>] sharded over a single node of N GPUs. How long does AllReduce(bf16[D, F<sub>Y</sub>] { U<sub>X</sub> }) take? You can assume we do in-network reductions. Explain how this differs if we have more than a single node?
+所以 node 级交换机总入站是 $B$，总出站是 $BN$；因此瓶颈通常在出站，时间约为 $T_\text{AllGather} = BN / W_\text{node} = B/\text{450e9}$。
 
-{% details Click here for the answer. %}
-
-**Answer:** We can try to modify the answer to the previous question above. Basically, we first egress $B * (X - 1) / XY$ bytes from each GPU, then send back $B / XY$ to each GPU, then send that same amount back to the switch, then send $B * (X - 1) / XY$ back to each GPU. The total is $NB / Y$ ingress and egress, so the total time is $T_\text{comms} = NB / (Y * N * W_\text{link}) = N * 2DF / (Y * N * W_\text{link}) = 2 * D * F / (Y * W_\text{link})$, so the total time does decrease with $Y$.
-
-If we go beyond a single node, we can do roughly the same reduction as above, but when we egress the node-level switch, we need to send all B bytes, not just $B / Y$. This is because we need to keep each shard separate.
+对 spine 交换机，算起来更简单：它需要把 $B/M$ 入站 M 次（总计 $B$），再把 $B(M-1)/M$ 出站 M 次（总计 $B(M-1)$）。因此成本是 $T_\text{AllGather} = B(M - 1) / (M \cdot W_\text{node}) = B(M - 1) / (M \cdot \text{400e9})$。
 
 {% enddetails %}
 
-**Question 4 [Spine level AR cost]:** Consider the same setting as above, but with $Y = 256$ (so the AR happens at the spine level). How long does the AllReduce take? Again, feel free to assume in-network reductions.
+**问题 2 [单 node + SHARP 的 AllReduce]：**考虑一个 node（每 node N 张 GPU）。开启 SHARP（in-network reductions）后，交换机在一次 AllReduce 中会精确入站/出站多少 bytes？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** This lets us take advantage of the rather ludicrous amount of bandwidth at the spine level. We have 25.6TB/s of bandwidth over 4 nodes, so an AllReduce bandwidth of 6.4TB/s. Using SHARP, this could take as little as `2 * D * F / 6.4e12` seconds.
+**答案：**同样分步骤：
+
+1. 每张 GPU 发送 $B(N-1)/N$ bytes，所以交换机总入站是 $N \cdot B(N-1)/N = B(N-1)$。
+2. 交换机累加部分和，然后给每张 GPU 回传 $B/N$ bytes，因此总出站是 $N \cdot B/N = B$。
+3. GPU 在本地对残差做部分规约，再把它发回交换机：总入站还是 $N \cdot B/N = B$。
+4. 交换机收齐所有 shard 后 multicast：向 $N$ 个目的地各发 $B(N-1)/N$，总出站 $B(N-1)/N \cdot N = B(N-1)$。
+
+因此总入站与总出站都是 $B(N-1) + B = BN$ bytes。也就支持了“吞吐恰好是 $B/W_\text{egress}$”这个结论。
 
 {% enddetails %}
 
-**Question 5 [2-way AllGather cost]:** Calculate the precise cost of an AllGather of $B$ bytes over exactly 2 nodes. *Make sure to calculate the precise cost and not the approximation, and consider both the intra-node and cross-node cost.*
+**问题 3 [跨 node + SHARP 的 AllReduce]：**考虑一个数组 bf16[D<sub>X</sub>, F<sub>Y</sub>]，它在单个 node（N 张 GPU）上分片。AllReduce(bf16[D, F<sub>Y</sub>] { U<sub>X</sub> }) 大概要多久？你可以假设开启 in-network reductions。若跨越多个 node，这个结论会如何变化？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** At the node level, we have $T_\text{comms} = B * 7 / (8 * \text{450e9}) = B / \text{514e9}$ while beyond we actually have $T_\text{comms} = B * (2 - 1) / (2 * \text{400e9}) = B / \text{800e9}$. Thus, we’re actually bounded by the node level reduction and not the leaf level! This motivates e.g. DeepSeek v3 which does 2-way Data Parallelism.
+**答案：**我们可以在上题的思路上改：每张 GPU 先出站 $B(X-1)/XY$，交换机回传 $B/XY$，GPU 本地做残差规约后再出站 $B/XY$，交换机再回传 $B(X-1)/XY$。总入站/出站是 $NB/Y$，因此时间：
+
+$$T_\text{comms} = \frac{NB}{Y \cdot N \cdot W_\text{link}} = \frac{2DF}{Y \cdot W_\text{link}}$$
+
+所以会随 $Y$ 降低。
+
+如果跨越多个 node，那么在 node 级交换机向上出站时必须发送所有 $B$ bytes，而不是 $B/Y$，因为需要保持每个 shard 分开。
 
 {% enddetails %}
 
-## Rooflines for LLM Scaling on GPUs
+**问题 4 [spine 层 AllReduce 成本]：**沿用上题设定，但令 $Y=256$（此时 AllReduce 发生在 spine 层）。AllReduce 要多久？同样可以假设开启 in-network reductions。
 
-Now let’s look at what this has all been building towards: understanding rooflines for LLM scaling on GPU. This is to complement the TPU training chapter [here](../training). As we did there, the goal here is to look at the total $T_\text{math}$ and $T_\text{comms}$ for different parallelism strategies and understand at what point $T_\text{comms} > T_\text{math}$. As before, we consider only the MLP block with operations
+{% details 点此查看答案 %}
+
+**答案：**这会用到 spine 层夸张的带宽：4 个 node 上总带宽 25.6TB/s，因此 AllReduce 带宽是 6.4TB/s。开 SHARP 后，时间可以低到 `2 * D * F / 6.4e12` 秒。
+
+{% enddetails %}
+
+**问题 5 [2 node AllGather 成本]：**精确计算一个大小为 $B$ bytes 的 AllGather 在恰好 2 个 node 上的成本。*注意要算精确式子而不是近似，并同时考虑 node 内与 node 间的成本。*
+
+{% details 点此查看答案 %}
+
+**答案：**node 内有 $T_\text{comms} = B * 7/(8 * \text{450e9}) = B/\text{514e9}$；node 间则是 $T_\text{comms} = B*(2-1)/(2*\text{400e9}) = B/\text{800e9}$。所以真正瓶颈反而在 node 内，而不是 leaf 层！这也解释了例如 DeepSeek v3 为什么会做 2 路数据并行。
+
+{% enddetails %}
+
+## GPU 上 LLM 规模化的屋顶线 {#rooflines-for-llm-scaling-on-gpus}
+
+现在我们来看前面这些内容最终要服务的目标：理解 GPU 上 LLM 规模化的屋顶线。这一节可以视为对 TPU 训练章节（<a href="../training">链接</a>）的补充。我们同样关心不同并行策略下，总 $T_\text{math}$ 与 $T_\text{comms}$ 的对比，并判断什么时候会出现 $T_\text{comms} > T_\text{math}$。和前面一样，我们只建模 MLP block：
 
 $$\text{MLP}(x) \equiv x[B, D] *_D W_\text{in}[D, F] \cdot_F W_\text{out}[F, D]$$
 
-where $B$ is the global batch size **in tokens** (i.e. $B = \text{batch size} \cdot \text{sequence length}$).
+其中 $B$ 是全局 batch size（**按 token 计**，也就是 $B = \text{batch size} \cdot \text{sequence length}$）。
 
-Here we'll reproduce the table above showing effective bandwidths at both the GPU and node level:
+先把上面的有效带宽表再贴一次（GPU 级与 node 级）：
 
-|  Node Type  | GPUs per node | GPU egress bandwidth | Node egress bandwidth |
-| :---------: | :-----------: | :------------------: | :-------------------: |
-|    H100     |       8       |        450e9         |         400e9         |
-|    B200     |       8       |        900e9         |         400e9         |
-| GB200 NVL72 |      72       |        900e9         |        3600e9         |
+|   node 类型  | 每 node GPU 数 | 每 GPU 出站带宽 | 每 node 出站带宽 |
+| :----------: | :------------: | :-------------: | :--------------: |
+|     H100     |       8        |      450e9      |       400e9      |
+|     B200     |       8        |      900e9      |       400e9      |
+|  GB200 NVL72 |      72        |      900e9      |      3600e9      |
 
-**Note:** Both the GPU and node egress bandwidths determine rooflines for our LLMs. We'll use the term $W_\text{collective}$ to describe either the GPU or node bandwidths depending on whether we are operating within or above the node level.
+**注意：**GPU 出站带宽与 node 出站带宽都会决定我们的屋顶线。我们用 $W_\text{collective}$ 泛指“当下这一步通信实际受限的那条带宽”（可能是 GPU 级，也可能是 node 级），取决于你的分片发生在 node 内还是跨 node。
 
-Let’s look at the compute communication rooflines as we did for TPUs for **data parallelism, tensor parallelism, pipeline parallelism, expert parallelism,** and combinations thereof. For the rest of this section we'll focus on H100 rooflines for specific calculations. GB200-NVL72 has the same general rooflines but because we have a larger node egress bandwidth, we can sometimes be bottlenecked at the node level instead.
+下面我们像 TPU 那一节一样，分别讨论 **数据并行、张量并行、流水线并行、专家并行** 以及它们的组合。在本节剩余内容里，我们主要用 H100 的数字来做具体计算；GB200-NVL72 的屋顶线大体类似，但由于 node 出站带宽更大，有时反而会被 node 内瓶颈限制。
 
-### Data Parallelism
+### 数据并行 {#data-parallelism}
 
-As noted before, DP and ZeRO sharding involve either a weight AllReduce or a ReduceScatter + AllGather in the backward pass. Since these both have the same cost, to be compute-bound for pure data parallelism or FSDP *without in-network reductions*, we have, per layer, in the backward pass, with an axis of size X:
+如前所述，数据并行（DP）与 ZeRO 分片在反向里要么做一次权重 AllReduce，要么做 ReduceScatter + AllGather。两者成本相同，因此想让“纯数据并行 / FSDP（不开 in-network reductions）”保持算力受限，我们在每层、反向里、对大小为 X 的轴，有：
 
 $$T_\text{math} = \frac{2 \cdot 2 \cdot 2 \cdot BDF}{X \cdot C}$$
 
 $$T_\text{comms} = \frac{2 \cdot 2 \cdot 2 \cdot DF}{W_\text{collective}}$$
 
-Therefore, for $T_\text{math} > T_\text{comms}$, we need $B / (XC) > 1 / W_\text{collective}$ or 
+因此当 $T_\text{math} > T_\text{comms}$ 时，需要 $B/(XC) > 1/W_\text{collective}$，也就是：
 
 $$\frac{B}{X} > \frac{C}{W_\text{collective}}$$
 
-where $W_\text{collective}$ is either the GPU or node level egress bandwidth depending on whether we're sharding within a node or across nodes. Thus:
+其中 $W_\text{collective}$ 取决于你是在 node 内还是跨 node：
 
-* **Within a node**, we just need the per-GPU **token** batch size > $\text{990e12} / \text{450e9} = 2200$.
-* **Within an SU or at the spine level**, BS > $\text{990e12} / \text{400e9} = 2475$.
+* **在 node 内**：每 GPU 的 token batch size 需要 > $\text{990e12}/\text{450e9} = 2200$。
+* **在 SU 或 spine 层**：需要 > $\text{990e12}/\text{400e9} = 2475$。
 
-This is quite a bit higher than on a TPU, where the number is 850 with all three axes. For instance, LLaMA-3, which trained on 16000 H100s would need a batch size of at least 40M tokens (for reference, they used 16M). DeepSeek v3 trained on 2048 H800 GPUs with lower 300GB/s of bandwidth (instead of 450GB/s on H100) would need $\text{990e12} / \text{300e9} = 3300$ tokens per GPU, or about 6.7M (in practice, they used 4M).
+这比 TPU 上高不少（TPU 上的数字约 850，且还是三轴并行的）。例如 LLaMA-3 在 16000 张 H100 上训练，如果想保持算力受限，batch 至少需要 40M tokens（他们实际用 16M）。DeepSeek v3 在 2048 张 H800（带宽更低，约 300GB/s）上训练，要求每 GPU 至少 $\text{990e12}/\text{300e9} = 3300$ tokens，也就是总 batch ~6.7M（他们实际用 4M）。
 
-With in-network reductions enabled and using pure data parallelism, theoretically we have 2x the AllReduce bandwidth, which would halve both of these numbers. However, in practice the benefit is closer to 30%, which only really makes up for the fact that we typically struggle to reach the reported numbers. Furthermore, because pure data parallelism is rarely useful, this basically doesn’t matter in practice.
+如果开启 in-network reductions 且只用纯 DP，理论上 AllReduce 带宽能翻倍，于是上述数字可以减半。但实践里收益更接近 30%，基本只能抵消“我们通常跑不到宣称带宽”的事实。而且纯 DP 本身很少是最优解，所以这点在现实里影响不大。
 
-**MoE models:** For a Mixture of Experts (MoE) model, where we have E experts and k experts per token, this increases to
+**MoE：**对 MoE（总共有 E 个专家，每 token 激活 k 个专家），通信/FLOPs 比更糟，变成：
 
 $$T_\text{math} = \frac{2 \cdot 2 \cdot 2 \cdot k \cdot BDF}{X \cdot C}$$
 
 $$T_\text{comms} = \frac{2 \cdot 2 \cdot 2 \cdot EDF}{W_\text{collective}}$$
 
-which inflates the per-GPU token batch size by a factor of $E/k$, i.e.
+也就是把每 GPU token batch size 的要求按 $E/k$ 放大：
 
 $$\frac{B}{X} > \frac{E}{k} \frac{C}{W_\text{collective}}$$
 
-For example, the new OpenAI OSS model with $k=4$ and $E=128$, this increases to `32 * 2475  = 79,200` across nodes, a kind of ridiculously high number.
+例如某个 OpenAI 的 OSS 模型若 $k=4$、$E=128$，那么跨 node 的临界值会变成 `32 * 2475 = 79,200`，相当离谱。
 
-**What happens when X is small?** When we do only e.g. 2-node data parallelism, we benefit from the $(X - 1) / X$ scaling, which gives us
+**当 X 很小时会怎样？**如果只做 2 个 node 的数据并行，你能从 $(X-1)/X$ 的因子里获益：
 
-$$T_\text{math} = \frac{2 \cdot 2 \cdot 2 \cdot BDF}{N * C}$$
+$$T_\text{math} = \frac{2 \cdot 2 \cdot 2 \cdot BDF}{N \cdot C}$$
 
 $$T_\text{comms} = \frac{2 \cdot 2 \cdot 2 \cdot DF \cdot (X-1)}{X \cdot W_\text{collective}}$$
 
-where X is the number of nodes and $N = 8 \cdot X$. Then for a dense model we have $B / N > \alpha \cdot (X - 1) / X$, or e.g. $B / N > \text{1237}$, half the above value. You’ll notice 2-way data parallelism fairly often for this reason.
+其中 $X$ 是 node 数，$N=8X$ 是 GPU 总数。对稠密模型，这意味着 $B/N > \alpha \cdot (X-1)/X$，例如 $B/N > 1237$（相当于上面值的一半）。因此你会在实践里经常看到 “2 路数据并行”。
 
-<p markdown=1 class="takeaway">**Takeaway:** Data parallelism and ZeRO sharding require a per-GPU batch size of about 2500 tokens to be compute-bound on an H100 or B200, assuming perfect overlap and FLOPs utilization. For MoE models, this increases by a factor of $E / k$, the ratio of total to activated parameters. When doing a small amount of data parallelism, the critical batch size decreases.</p>
+<p markdown=1 class="takeaway">**要点：**在 H100/B200 上，数据并行与 ZeRO 分片若想保持算力受限，每 GPU 需要约 2500 tokens 的 batch（假设完美重叠与 FLOPs 利用率）。对 MoE，这个值还要再乘 $E/k$（总参数/激活参数之比）。当数据并行规模很小（例如 2-way）时，临界 batch 会进一步降低。</p>
 
-### Tensor Parallelism
+### 张量并行 {#tensor-parallelism}
 
-Tensor parallelism requires an AllGather and ReduceScatter over the activations, which we need to overlap with the MLP FLOPs. In other words, in the forward pass, we have
+张量并行需要对激活做 AllGather 与 ReduceScatter，并把它们和 MLP FLOPs 重叠。也就是说在前向里：
 
-$$T_\text{math} = \frac{2\cdot 2 \cdot BDF}{Y \cdot C}$$
+$$T_\text{math} = \frac{2 \cdot 2 \cdot BDF}{Y \cdot C}$$
 
-$$T_\text{comms} = \frac{2\cdot 2 \cdot BD}{W_\text{collective}}$$
+$$T_\text{comms} = \frac{2 \cdot 2 \cdot BD}{W_\text{collective}}$$
 
-which to be compute-bound gives us the rule 
+要保持算力受限，需要：
 
 $$Y < \frac{F \cdot W_\text{collective}}{C}$$
 
-Within a node, this gives us about $F / 2200$ or $F / 2475$ beyond a node. For $F=\text{28000}$ like LLaMA-3, this is about 11-way TP (or rounding down, about 8-way, which is how large a node is). As with above, we get an extra 2X bandwidth when we span exactly 2 nodes, so we can generally do 16-way tensor parallelism ($F > 2475 \cdot (Y - 8)$), which gives us up to 19-way model parallelism in theory.
+在 node 内，这大约是 $F/2200$；跨 node 则约 $F/2475$。以 LLaMA-3 的 $F \approx 28000$ 为例，这大约支持 11 路 TP（现实里一般向下取整到 8 路，也就是刚好一个 node）。像上面一样，如果恰好跨 2 个 node，带宽能额外翻倍，因此理论上可以到 16 路张量并行（$F > 2475 \cdot (Y - 8)$），极限能到 19 路左右。
 
-<p markdown=1 class="takeaway">**Takeaway:** Tensor parallelism over an axis of size Y with feed-forward dimension F becomes communication-bound when the $Y > F / 2475$, which generally constrains us to only intra-node TP or at most 2-node TP.</p>
+<p markdown=1 class="takeaway">**要点：**当 TP 轴大小 $Y > F/2475$ 时就会通信受限，这通常把我们限制在“node 内 TP”，或最多“2 node TP”。</p>
 
-### Expert Parallelism
+### 专家并行 {#expert-parallelism}
 
-As we’ve already noted above, Mixture of Expert (MoE) models come with E times more model weights with only k times more FLOPs, making data parallelism significantly harder. We can mitigate this somewhat by sharding our weights along the expert dimension, i.e. W<sub>in</sub>[E<sub>Z</sub>, D, F]. To do the MLP block, we need to introduce 2x AllToAll to send our activations to the corresponding experts.
+前面说过：MoE 模型有 E 倍的权重，但 FLOPs 只增加 k 倍，使得数据并行更难。一个缓解办法是把权重沿专家维分片：$W_\text{in}[E_Z, D, F]$。做 MLP 时需要 2 次 AllToAll，把激活发到对应专家上。
 
-As noted above, the cost of this AllToAll<sub>Z->k</sub>([B, D, k]) if it spans multiple nodes is roughly $T_\text{AllToAll} = 2 \cdot B \cdot D \cdot (Z-8)/Z \min(8 * k / Z, 1)$, so for pure expert parallelism we need
+如上所述，如果 AllToAll<sub>Z->k</sub>([B, D, k]) 跨越多个 node，成本近似是 $T_\text{AllToAll} = 2 \cdot B \cdot D \cdot (Z-8)/Z \min(8k/Z, 1)$。因此对纯专家并行：
 
 $$T_\text{math} = \frac{4 \cdot B \cdot k \cdot D \cdot F}{Z \cdot C}$$
 
 $$T_\text{comms} = \frac{4 \cdot B \cdot D \cdot (Z-8)}{W \cdot Z} \cdot \min\left(\frac{8 \cdot k}{Z}, 1\right)$$
 
-We either need $K > Z/8$ with $F > \alpha \cdot (Z - 8)/k$ or $Z \gg K$ and $F > 8 \cdot \alpha$, where $\alpha = C/W$. This gives you two domains in which expert parallelism is possible, one with a small amount of expert parallelism (roughly 2-node) and small $F$, or one with large $F$ and $Z$ arbitrarily large (up to E-way expert parallelism).
+我们要么需要 $k > Z/8$ 且 $F > \alpha \cdot (Z - 8)/k$，要么在 $Z \gg k$ 时满足 $F > 8\alpha$（其中 $\alpha=C/W$）。这给出两个可行区间：一种是专家并行规模不大（大约 2 node），并且 $F$ 较小；另一种是 $F$ 很大，此时 $Z$ 可以做得非常大（理论上可到 E 路）。
 
-You’ll see both cases in practice, either a small amount of expert-parallelism (like DeepSeek v3 which has very small F and relatively small, restricted cross-node expert parallelism), or models with large F, in which case we can do significant cross-node EP alongside TP.
+实践里两种都能看到：要么像 DeepSeek v3 那样 $F$ 很小，只做受限的跨 node 专家并行；要么模型 $F$ 很大，那么就可以在 TP 的同时做显著的跨 node EP。
 
-<p markdown=1 class="takeaway">**Takeaway:** if $F < 8 * C / W_\text{node}$, expert parallelism can span 1-2 nodes with similar (slightly lower) cost to TP, or if $F > 8 * C / W_\text{node}$, we can do a significant amount of expert parallelism (up to $E$ nodes) with relatively low cost.</p>
+<p markdown=1 class="takeaway">**要点：**若 $F < 8C/W_\text{node}$，专家并行通常只能跨 1–2 个 node，成本略低于 TP；若 $F > 8C/W_\text{node}$，则可以以较低成本做大量专家并行（最多可到 $E$ 个 node）。</p>
 
-### Pipeline Parallelism
+### 流水线并行 {#pipeline-parallelism}
 
-Pipeline parallelism splits layers across nodes with an extremely low communication cost, since we are just sending small microbatches of activations every couple layers. Historically pipelining has suffered from "pipeline bubbles", but with new zero-bubble pipelining approaches, it is typically possible to do without.
+流水线并行把层切到不同 node 上，通信成本极低：因为只需要每隔几层发送一次小 microbatch 的激活。历史上流水线会有 “pipeline bubbles”，但在新的 zero-bubble pipelining 调度下，通常可以显著缓解。
 
-The overall communication cost of pipelining is tiny: with $N_\text{MB}$ microbatches and $N_\text{stages}$, we have $T_\text{comms per hop} = 2 \cdot B \cdot D / (W \cdot N_\text{MB})$ and $N_\text{MB} + N_\text{stages} - 2$ hops, so roughly
+流水线的通信成本非常小：有 $N_\text{MB}$ 个 microbatch、$N_\text{stages}$ 个 stage 时，每跳通信时间 $T_\text{comms per hop} = 2BD/(W \cdot N_\text{MB})$，总共有 $N_\text{MB} + N_\text{stages} - 2$ 跳，因此：
 
 $$T_\text{total PP comms} = \frac{2BD}{W \cdot N_\text{MB}} \cdot (N_\text{MB} + N_\text{stages} - 2)$$
 
 $$T_\text{per-layer comms} \approx 1.5 \cdot \frac{2BD}{W \cdot N_\text{layers}}$$
 
-Since we are dividing by $N_\text{layers}$, this is vastly smaller than any of the other costs. In other words, from a communication standpoint, pipelining is basically free. So why don’t we just do pipelining? There are a few reasons:
+由于还要除以 $N_\text{layers}$，这个值比其他方案小得多。换句话说：从通信角度看，流水线几乎是免费的。那为什么大家不全都用流水线？主要有几类原因：
 
-(1) **Code complexity:** pipelining doesn't fit as nicely into automatic parallelism frameworks (like XLA’s GSPMD) as other approaches. Because it introduces microbatching to hide pipeline bubbles, it changes the structure of the program, and custom zero-bubble pipeline schedules exacerbate this problem by requiring complicated interleaving of the forward and backward pass.
+(1) **代码复杂度：**流水线并不太适合自动并行框架（例如 XLA 的 GSPMD）。为了隐藏 bubble，它引入 microbatching，从而改变了程序结构；zero-bubble 调度还要求前向/反向复杂交错，进一步增加工程复杂度。
 
-(2) **Pipelining makes data parallelism and FSDP hard:** probably the biggest reason not to do pipelining is that it plays badly with FSDP and data parallelism. ZeRO-3 sharding in particular works badly, since it requires us to AllGather the weights on every microbatch which doesn’t work when we have only $B / N_\text{microbatches}$ tokens to amortize the AllGather cost. Furthermore, during the backward pass, *we can’t AllReduce or ReduceScatter the gradients until the last microbatch has passed a given stage, which means we have significant non-overlapped communication time.*
+(2) **流水线会让数据并行与 FSDP 更难：**可能最关键的原因是：流水线和 FSDP/数据并行的相性不太好。尤其 ZeRO-3：它要求每个 microbatch 都 AllGather 权重；当每个 microbatch 只有 $B/N_\text{microbatches}$ tokens 时，很难摊平 AllGather 成本。并且在反向中，*我们直到某个 stage 的最后一个 microbatch 走完，才能对梯度做 AllReduce/ReduceScatter；这会导致大量无法重叠的通信时间。*
 
-{% include figure.liquid path="assets/gpu/pipeline-bubble.png" class="img-fluid" caption="<b>Figure:</b> an example 2 stage, 2 microbatch pipeline. F denotes a stage forward pass and B is a stage backward pass (2x the cost). G denotes the data-parallel AllReduces, which can be significantly longer than the time of a single microbatch." %}
+{% include figure.liquid path="assets/gpu/pipeline-bubble.png" class="img-fluid" caption="<b>图：</b> 一个 2 stage、2 microbatch 的流水线示例。F 表示某 stage 的前向，B 表示该 stage 的反向（成本约 2 倍）。G 表示数据并行的 AllReduce，它可能比单个 microbatch 还长得多。" %}
 
-(3) **Pipeline bubbles and step imbalance:** As you can see in the (bad) pipeline schedule above, it is easy to have significant bubbles (meaning wasted compute) during a naive pipeline schedule. Above, the second stage is idle on step 0, the first stage is idle from step 2 to 3, and the second stage is again idle on the last step. While we can avoid these somewhat with careful scheduling, we still often have some bubbles. We also have to pass activations from one stage to the next on the critical path, which can add overhead:
+(3) **bubble 与 step 不均衡：**如上面那个（很差的）调度示例：bubble（也就是浪费算力）很容易出现。第 2 个 stage 在 step0 空转；第 1 个 stage 在 step2–3 空转；第 2 个 stage 在最后也空转。即使更精细的调度能缓解，它通常仍然会有 bubble。并且 stage 之间传激活是在关键路径上，会额外增加开销：
 
-{% include figure.liquid path="assets/gpu/pipeline-transfer.png" class="img-fluid" caption="<b>Figure:</b> an example pipeline showing transfer cost in red. This shifts stages relative to each other and increases the pipeline bubble overhead." %}
+{% include figure.liquid path="assets/gpu/pipeline-transfer.png" class="img-fluid" caption="<b>图：</b> 一个流水线示意图：红色是传输代价。它会让两个 stage 的时间轴发生错位，从而扩大 bubble 开销。" %}
 
-There are workarounds for each of these issues, but they tend to be complicated to implement and difficult to maintain; pipelining remains a technique with low communication cost relative to other methods.
+这些问题都有对应 workaround，但实现与维护成本很高；因此流水线仍是一种“通信很便宜，但工程很难”的方案。
 
-**Caveat about latency:** As noted before, GPUs struggle to achieve full AllReduce bandwidth even with fairly large messages. This means even if we in theory can scale e.g. expert-parallel AllToAlls across multiple nodes, we may struggle to achieve even 50% of the total bandwidth. This means we do try to keep TP or EP within a smaller number of nodes to minimize latency overhead.
+**关于延迟的一个提醒：**前面提过，GPU 即使在相当大的消息上也很难吃满 AllReduce 带宽。这意味着：即使理论上我们能把专家并行的 AllToAll 扩到多个 node，实践里也可能连 50% 带宽都跑不到。因此我们倾向让 TP/EP 尽量跨更少的 node，以减少延迟开销。
 
-### Examples
+### 例子 {#examples}
 
-**What does DeepSeek do?** For reference, [DeepSeek V3](https://arxiv.org/abs/2412.19437) is trained with 2048 H800 GPUs with:
+**DeepSeek 怎么做？**[DeepSeek V3](https://arxiv.org/abs/2412.19437) 用 2048 张 H800 训练，配置：
 
-* 64-way Expert Parallelism (EP) spanning 8 nodes
-* 16-way Pipeline Parallelism (PP)
-* 2-way ZeRO-1 Data Parallelism (DP)
+* 64 路专家并行（EP），跨 8 个 node
+* 16 路流水线并行（PP）
+* 2 路 ZeRO-1 数据并行（DP）
 
-They had a steady state batch size of `4096 * 15360 = 62,914,560` tokens, or 30k tokens per GPU. You can see that this is already quite large, but their model is also very sparse (k=8, E=256) so you need a fairly large batch size. You can see that with 64-way EP and 16-way PP, we end up with 1024-way model parallelism in total, which means the AllReduce is done at the spine level, and because it’s only 2-way, we end up with $2 / (2 - 1) = 2$ times more bandwidth in practice. This also helps reduce the cost of the final data-parallel AllReduce overlapping with the final pipeline stages.
+他们 steady-state 的 batch size 是 `4096 * 15360 = 62,914,560` tokens，约每 GPU 30k tokens。这个 batch 已经很大，但他们的模型也很稀疏（k=8、E=256），所以确实需要更大 batch。64 路 EP + 16 路 PP 意味着总计 1024 路模型并行，因此 AllReduce 会发生在 spine 层；同时因为数据并行只有 2 路，实践里带宽会有 $2/(2-1)=2$ 倍的优势。这也有助于把最终的数据并行 AllReduce 成本更好地重叠进最后的流水线阶段。
 
-**What does LLaMA-3 do?** LLaMA-3 trains with a BS of 16M tokens on 16k GPUs, or about 1k tokens per GPU. They do:
+**LLaMA-3 怎么做？**LLaMA-3 在 16k 张 GPU 上用 16M tokens 的 batch（每 GPU 约 1k tokens）。他们做：
 
-* 8-way Tensor Parallelism within a node (TP)
-* 16-way Pipeline Parallelism (PP)
-* 128-way ZeRO-1 Data Parallelism
+* node 内 8 路张量并行（TP）
+* 16 路流水线并行（PP）
+* 128 路 ZeRO-1 数据并行
 
-This is also a dense model so in general these things are pretty trivial. The 16-way PP reduces the cost of the data parallel AllReduce by 16x, which helps us reduce the critical batch size.
+这是稠密模型，因此总体上这些配置更“容易”。16 路 PP 会把数据并行 AllReduce 的成本降低 16 倍，从而降低临界 batch size。
 
-### TLDR of LLM Scaling on GPUs
+### 总结（TL;DR） {#tldr-of-llm-scaling-on-gpus}
 
-Let’s step back and come up with a general summary of what we’ve learned so far:
+退一步，总结一下我们学到的关键点：
 
-* **Data parallelism or FSDP (ZeRO-1/3) requires a local batch size of about 2500 tokens per GPU**, although in theory in-network reductions + pure DP can reduce this somewhat.
-* **Tensor parallelism is compute-bound up to about 8-ways** but we lack the bandwidth to scale much beyond this before becoming comms-bound. This mostly limits us to a single NVLink domain (i.e. single-node or need to use GB200NVL72 with up to 72 GPUs).
-* **Any form of model parallelism that spans multiple nodes can further reduce the cost of FSDP**, so we often want to mix PP + EP + TP to cross many nodes and reduce the FSDP cost.
-* **Pipeline parallelism works well if you can handle the code complexity of zero-bubble pipelining and keep batch sizes fairly large to avoid data-parallel bottlenecks.** Pipelining usually makes ZeRO-3 impossible (since you would need to AllGather on each pipeline stage), but you can do ZeRO-1 instead.
+* **数据并行 / FSDP（ZeRO-1/3）要求每 GPU 约 2500 tokens 的本地 batch**，理论上 in-network reductions + 纯 DP 可以稍降一些。
+* **张量并行在约 8 路以内还能算力受限**，但带宽不足以再扩太多，否则会通信受限；这基本把我们限制在单个 NVLink domain（单 node），除非用 GB200NVL72（node 内最多 72 张）。
+* **任何跨 node 的模型并行都会进一步降低 FSDP 的成本**，因此我们常会混用 PP + EP + TP，让模型并行跨很多 node，从而压低 FSDP 的压力。
+* **流水线并行在你能承受 zero-bubble 的代码复杂度、并且 batch 足够大（避免 DP 成为瓶颈）时很有效。**流水线通常让 ZeRO-3 变得很难（因为你得在每个 stage 都 AllGather），但 ZeRO-1 仍可行。
 
-**At a high level, this gives us a recipe for sharding large models on GPUs:**
+**从高层看，这给出了一套在 GPU 上分片大模型的配方：**
 
-* For relatively small dense models, aggressive FSDP works great if you have the batch size, possibly with some amount of pipelining or tensor parallelism if needed.
-* For larger dense models, some combination of 1-2 node TP + many node PP + pure DP works well.
-* For MoEs, the above rule applies but we can also do expert parallelism, which we prefer to TP generally. If $F > 8 * C / W_\text{node}$, we can do a ton of multi-node expert parallelism, but otherwise we’re limited to roughly 2-node EP.
+* 对相对小的稠密模型，只要 batch 足够大，激进 FSDP 非常好用；必要时叠一点流水线或张量并行。
+* 对更大的稠密模型，常见有效组合是：1–2 node 的 TP + 多 node 的 PP + 纯 DP。
+* 对 MoE，上面规则仍适用，但还可以做专家并行（通常优先于 TP）。若 $F > 8C/W_\text{node}$，可以做很多跨 node 的 EP；否则 EP 大多被限制在 ~2 node。
 
-### Quiz 5: LLM rooflines
+### 练习题 5：LLM 屋顶线 {#quiz-5-llm-rooflines}
 
-**Question 1 [B200 rooflines]:** A B200 DGX SuperPod (**not GB200 NVL72**) has 2x the bandwidth within a node (900GB/s egress) but the same amount of bandwidth in the scale-out network (400GB/s) ([source](https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-b200/latest/network-fabrics.html)). The total FLOPs are reported above. How does this change the model and data parallel rooflines?
+**问题 1 [B200 屋顶线]：** B200 的 DGX SuperPod（**不是** GB200 NVL72）在 node 内带宽翻倍（900GB/s 出站），但 scale-out 网络带宽仍是 400GB/s（来源：<a href='https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-b200/latest/network-fabrics.html'>链接</a>）。FLOPs 见上表。这样会如何改变模型并行与数据并行的屋顶线？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** Our FLOPs/s in bfloat16 increases from 990 to 2250 TFLOPs, a 2.25x increase. With 2x the bandwidth, within a node, our rooflines stay roughly the same. For TP, for example, the critical intensity goes up to `2250e12 / 900e9 = 2500`, so we have a limit of $Y < F / 2500$, only slightly higher (and this doesn’t help us unless the node size increases).
+**答案：** bfloat16 的 FLOPs/s 从 990 提到 2250 TFLOPs，是 2.25 倍；node 内带宽也翻倍，因此 node 内屋顶线大体不变。比如对 TP，临界强度变为 `2250e12 / 900e9 = 2500`，因此 $Y < F/2500$，只略微变宽（除非 node 规模也变大，否则帮助有限）。
 
-Beyond a node, however, the lack of additional bandwidth actually makes it even harder for us to be compute-bound! For instance, for data parallelism, our critical batch size increases to `2250e12 / 400e9 = 5625`, because our GPU can do significantly more FLOPs with the same bandwidth.
+但跨 node 时，由于带宽没有增加，反而更难保持算力受限。例如数据并行的临界 batch 会变成 `2250e12 / 400e9 = 5625`：GPU 的 FLOPs 大幅上涨，但带宽没变。
 
-GB200 SuperPods with 72-GPU nodes change this by adding more egress bandwidth ([source](https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/network-fabrics.html#compute-fabric-576)).
-
-{% enddetails %}
-
-**Question 2 [How to shard LLaMA-3 70B]:** Consider LLaMA-3 70B, training in bfloat16 with fp32 optimizer state with Adam.
-
-1. At a minimum, how many H100s would we need simply to store the weights and optimizer?
-2. Say we want to train on 4096 H100 GPUs for 15T tokens. Say we achieved 45% MFU (Model FLOPs Utilization). How long would it take to train?
-3. LLaMA-3 70B has `F = 28,672` and was trained with a batch size of about 4M tokens. What is the most model parallelism we could do without being comms-bound? With this plus pure DP, could we train LLaMA-3 while staying compute-bound on 4k chips? What about ZeRO-3? What about with 8-way pipelining? *Note: consider both the communication cost and GPU memory usage.*
-
-{% details Click here for the answer. %}
-
-1. We need 2 bytes for the weights and 8 for the optimizer state, so at least 700GB. With 80GB of DRAM, we’ll need at least 9 GPUs at a minimum, or (rounding up) at least 2 8xH100 nodes. This would take forever to train and wouldn’t hold the gradient checkpoints, but it’s a lower bound.
-2. This will require a total of `6 * 70e9 * 15e12 = 6.3e24 bf16 FLOPs`. Each GPU can do `990e12` FLOPs, so at 45% MFU we can do 1.8e18 FLOPs/s. Thus the whole thing will take 3.5e6 seconds, or 40 days.
-3. Within a node, we have 450GB/s of bandwidth, so the limit is roughly `F / 1995 = 28672 / 1995 = 14.372`. Since this doesn’t span 2 nodes, it realistically means we’d go up to 8-way model parallelism.
-   1. This would then require us to do 512 way DP. Firstly, we need to see if we have enough memory. Since our model is only sharded 8-ways, this would mean `700GB / 8 = 87.5GB / GPU`, which won’t fit, so no!
-   2. With ZeRO-3 and 8-way TP, we’ll be doing 512-way ZeRO-3. This won’t have any issue with memory because we’re sharding everything aggressively. We’ll have a per-GPU batch size of `4e6 / 4096 = 976`. This is quite low, even below our pure DP limit, and this is twice that limit because we have to move our weights. So no.
-   3. With 8-way pipelining, each model parallel shard now spans 8 nodes. As we’ve seen, this reduced the cost of our leaf-level AllGathers by 8, so the overall AllReduce/AllGather bandwidth there goes from 400GB/s to `8 * 400GB/s = 3200GB/s`. The roofline then is `990e12 / 3200e9 = 309`, so we should be good! We just need to implement pipelining efficiently.
+GB200（72-GPU node）通过增加 node 出站带宽缓解了这一点（来源：<a href='https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/network-fabrics.html#compute-fabric-576'>链接</a>）。
 
 {% enddetails %}
 
-**Question 3 [Megatron-LM hyperparams]:** Consider this figure from the [Megatron-LM repository](https://github.com/NVIDIA/Megatron-LM) highlighting their high MFU numbers.
+**问题 2 [如何分片 LLaMA-3 70B]：**考虑 LLaMA-3 70B：bfloat16 训练，Adam，优化器状态 fp32。
+
+1. 仅为存下权重与优化器状态，至少需要多少张 H100？
+2. 假设我们用 4096 张 H100 训练 15T tokens，并达到 45% MFU（Model FLOPs Utilization）。训练要多久？
+3. LLaMA-3 70B 的 `F=28,672`，训练 batch 约 4M tokens。我们最多能做多少模型并行而不通信受限？在此基础上再加纯 DP，能否在 4k 张卡上保持算力受限训练？ZeRO-3 呢？如果加 8 路流水线呢？*注意：同时考虑通信成本与显存占用。*
+
+{% details 点此查看答案 %}
+
+1. 权重 2 bytes，优化器状态 8 bytes，因此至少 700GB。每张卡 80GB，至少需要 9 张 GPU（向上取整至少 2 个 8xH100 node）。这当然训练不动，也放不下梯度检查点，但它是一个下界。
+2. 总 FLOPs 是 `6 * 70e9 * 15e12 = 6.3e24 bf16 FLOPs`。每 GPU `990e12` FLOPs；45% MFU 时相当于 1.8e18 FLOPs/s。因此总时长 3.5e6 秒，约 40 天。
+3. node 内带宽 450GB/s，因此极限大约 `F/1995 = 28672/1995 = 14.372`。由于这还没跨 2 个 node，现实里通常最多做 8 路模型并行。
+   1. 这会要求 512 路 DP。先看内存：模型只分片 8 路意味着 `700GB/8 = 87.5GB/GPU`，塞不进 80GB，因此不行。
+   2. 若用 ZeRO-3 + 8 路 TP，则是 512 路 ZeRO-3。内存没问题，因为分得很狠。每 GPU batch 是 `4e6/4096 = 976`，很低，连纯 DP 的阈值都不到；而 ZeRO-3 还要搬权重，因此相当于阈值再翻倍，更不行。
+   3. 若用 8 路流水线，每个模型并行 shard 会跨 8 个 node。我们上面看到这会把 leaf 层 AllGather 成本降低 8 倍，因此 leaf 层 AllReduce/AllGather 带宽会从 400GB/s 变成 `8 * 400GB/s = 3200GB/s`。屋顶线则是 `990e12/3200e9 = 309`，因此应该 OK！关键是把流水线实现得足够高效。
+
+{% enddetails %}
+
+**问题 3 [Megatron-LM 超参]：**看这张来自 [Megatron-LM](https://github.com/NVIDIA/Megatron-LM) 仓库的图（他们展示了很高的 MFU）：
 
 {% include figure.liquid path="assets/gpu/megatron-hparams.png" class="img-fluid" %}
 
-Note that their sequence length is 4096 everywhere. For the 16B, 70B, and 314B models, what is the per-GPU token batch size? Assuming data parallelism is the outermost axis and assuming bfloat16 reductions, determine whether each of these is theoretically compute-bound or communication-bound, and whether there is a more optimal configuration available?
+注意他们的 sequence length 都是 4096。对 16B、70B、314B 三个模型，每 GPU 的 token batch size 分别是多少？假设数据并行是最外层轴、并且用 bfloat16 做规约，判断它们在理论上是算力受限还是通信受限？是否存在更优配置？
 
-{% details Click here for the answer. %}
+{% details 点此查看答案 %}
 
-**Answer:** Let’s start with batch sizes per GPU.
+**答案：**先算每 GPU 的 batch：
 
-* **16B**: `192 * 4096 / 192 = 4096` tokens per GPU
-* **70B**: `384 * 4096 / 768 = 2048` tokens per GPU
-* **314B**: `1536 * 4096 / 3072 = 2048` tokens per GPU
+* **16B**：`192 * 4096 / 192 = 4096` tokens/GPU
+* **70B**：`384 * 4096 / 768 = 2048` tokens/GPU
+* **314B**：`1536 * 4096 / 3072 = 2048` tokens/GPU
 
-This means with the exception of the first, these all hover around 2k tokens per batch, which is notably around the critical threshold we calculated for FSDP. We had calculated that bound to be 2,472 tokens / GPU based on the spine level reduction, which should roughly come into play here. For both the 70B and 314B though, because we have 16 and 64-way model (PP + TP) sharding respectively, we get 2x and 8x better throughput at the spine level, which means we should be compute-bound at roughly 1k and 300 tokens / step respectively.
+除了第一个，它们都在每 GPU ~2k tokens 左右，正好接近我们为 FSDP 算的临界阈值。我们算过基于 spine 层规约的阈值约为 2472 tokens/GPU；但对 70B 和 314B，由于它们分别有 16 路与 64 路的模型分片（PP+TP），spine 层带宽会分别提升 2 倍与 8 倍，因此它们在约 1k 与 300 tokens/step 时也能保持算力受限。
 
 {% enddetails %}
 
-## Acknowledgements and Further Reading
+## 致谢与延伸阅读 {#acknowledgements-and-further-reading}
 
-This chapter relied heavily on help from many knowledgeable GPU experts, including:
+本章非常依赖许多 GPU 专家的帮助，包括：
 
-* Adam Paszke, who helped explain the realities of kernel programming on GPUs.
-* Swapnil Patil, who first explained how GPU networking works.
-* Stas Bekman, who pointed out that the empirical realities of GPUs are often different from the purported specs.
-* Reiner Pope, who helped clarify how GPUs and TPUs compare at a hardware level.
-* Frédéric Bastien, who gave detailed feedback on the chip-level story.
-* Nouamane Tazi, whose experience with LLM training on GPUs helped improve the roofline section.
-* Sanford Miller, who helped me understand how GPUs are networked and how NVIDIA’s specifications compare to what’s often deployed in the field.
+* Adam Paszke：帮助解释了 GPU kernel 编程的现实情况。
+* Swapnil Patil：最早向我讲清楚 GPU 网络互联是怎么回事。
+* Stas Bekman：指出 GPU 的实测表现经常与宣称规格不同。
+* Reiner Pope：帮助澄清 GPU 与 TPU 在硬件层面的对比。
+* Frédéric Bastien：对“单卡内部故事”给了非常细致的反馈。
+* Nouamane Tazi：分享了他在 GPU 上训练 LLM 的经验，帮助改进屋顶线部分。
+* Sanford Miller：帮助我理解 GPU 网络互联，以及 NVIDIA 规格与实际部署之间的差异。
 
-There’s a great deal of good reading on GPUs, but some of my favorites include:
+关于 GPU 的好资料太多了，这里列一些我最喜欢的：
 
-* [SemiAnalysis’ History of the NVIDIA Tensor Core](https://semianalysis.com/2025/06/23/nvidia-tensor-core-evolution-from-volta-to-blackwell/): a fantastic article describing how GPUs transformed from video game engines to ML accelerators.
-* [SemiAnalysis’ Analysis of Blackwell Performance](https://semianalysis.com/2024/04/10/nvidia-blackwell-perf-tco-analysis/): worth reading to understand the next generation of NVIDIA GPUs.
-* [H100 DGX SuperPod Reference](https://docs.nvidia.com/dgx-superpod-reference-architecture-dgx-h100.pdf): dry but useful reading on how larger GPU clusters are networked. [Here](https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/network-fabrics.html#compute-fabric-576) is a similar document about the GB200 systems.
-* [Hot Chips Talk about the NVLink Switch](https://hc34.hotchips.org/assets/program/conference/day2/Network%20and%20Switches/NVSwitch%20HotChips%202022%20r5.pdf): fun reading about NVLink and NCCL collectives, especially including in-network reductions.
-* [DeepSeek-V3 Technical Report](https://arxiv.org/pdf/2412.19437): a good example of a large semi-open LLM training report, describing how they picked their sharding setup.
-* [How to Optimize a CUDA Matmul](https://siboehm.com/articles/22/CUDA-MMM): a great blog describing how to implement an efficient matmul using CUDA Cores, with an eye towards cache coherence on GPU.
-* [HuggingFace Ultra-Scale Playbook](https://huggingface.co/spaces/nanotron/ultrascale-playbook): a guide to LLM parallelism on GPUs, which partly inspired this chapter.
-* [Making Deep Learning Go Brrrr From First Principles](https://horace.io/brrr_intro.html): a more GPU and PyTorch-focused tutorial on LLM rooflines and performance engineering.
-* [Cornell Understanding GPU Architecture site](https://cvw.cac.cornell.edu/gpu-architecture): a similar guide to this book, comparing GPU and CPU internals more specifically.
+* [SemiAnalysis：NVIDIA Tensor Core 的演进史](https://semianalysis.com/2025/06/23/nvidia-tensor-core-evolution-from-volta-to-blackwell/)：非常棒的一篇文章，讲 GPU 如何从游戏引擎变成 ML 加速器。
+* [SemiAnalysis：Blackwell 性能分析](https://semianalysis.com/2024/04/10/nvidia-blackwell-perf-tco-analysis/)：理解下一代 NVIDIA GPU 很值得读。
+* [H100 DGX SuperPod Reference](https://docs.nvidia.com/dgx-superpod-reference-architecture-dgx-h100.pdf)：读起来比较“干”，但对理解大规模 GPU 集群如何互联很有用。[这里](https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/network-fabrics.html#compute-fabric-576)是 GB200 系统的类似文档。
+* [Hot Chips：NVLink Switch 讲座](https://hc34.hotchips.org/assets/program/conference/day2/Network%20and%20Switches/NVSwitch%20HotChips%202022%20r5.pdf)：轻松有趣，讲 NVLink 与 NCCL collectives，尤其包含 in-network reductions。
+* [DeepSeek-V3 Technical Report](https://arxiv.org/pdf/2412.19437)：一个很好的“大模型训练报告”例子，解释他们如何选择分片配置。
+* [How to Optimize a CUDA Matmul](https://siboehm.com/articles/22/CUDA-MMM)：讲如何用 CUDA cores 实现高效 matmul，并从 cache coherence 的角度看问题。
+* [HuggingFace Ultra-Scale Playbook](https://huggingface.co/spaces/nanotron/ultrascale-playbook)：GPU 上 LLM 并行的指南，也部分启发了本章写法。
+* [Making Deep Learning Go Brrrr From First Principles](https://horace.io/brrr_intro.html)：更偏 GPU 与 PyTorch 的性能工程/屋顶线教程。
+* [Cornell：Understanding GPU Architecture](https://cvw.cac.cornell.edu/gpu-architecture)：和本书类似的一份指南，更侧重 GPU 与 CPU 内部结构对比。
 
-## Appendix A: How does this change with GB200?
+## 附录 A：GB200 会带来什么变化？ {#appendix-a-how-does-this-change-with-gb200}
 
-Blackwell introduces a bunch of major networking changes, including NVLink 5 with twice the overall NVLink bandwidth (900GB/s). B200 still has 8-GPU nodes, just like H100s, but GB200 systems (which combine B200 GPUs with Grace CPUs) introduce much larger NVLink domain (72 GPUs in NVL72 and in theory up to 576). This bigger NVLink domain also effectively increases the node egress bandwidth, which reduces collective costs above the node level.
+Blackwell 引入了许多重大的网络变化，包括 NVLink 5：把 NVLink 总带宽翻倍到 900GB/s。B200 和 H100 一样仍是 8-GPU node，但 GB200 系统（B200 GPU + Grace CPU）把 NVLink domain 做大到 72 张（NVL72，理论上甚至可到 576）。更大的 NVLink domain 也会等效提升 node 的出站带宽，从而降低 node 之上的 collective 成本。
 
-{% include figure.liquid path="assets/gpu/b200-node.png" class="img-small" caption="<b>Figure:</b> a diagram showing how a GB200 NVL72 unit is constructed, with 18 switches and 72 GPUs." %}
+{% include figure.liquid path="assets/gpu/b200-node.png" class="img-small" caption="<b>图：</b> GB200 NVL72 的结构示意：18 个 switch + 72 张 GPU。" %}
 
-Within a node, this increased bandwidth (from 450GB/s to 900GB/s) doesn't make much of a difference because we also double the total FLOPs/s of each GPU. Our rooflines mostly stay the same, although because NVLink has much better bandwidth, Expert Parallelism becomes easier.
+在 node 内，这种带宽提升（450GB/s→900GB/s）影响不大，因为每张 GPU 的总 FLOPs/s 也翻倍了；屋顶线大体保持不变。不过由于 NVLink 的带宽更好，专家并行会更容易。
 
-Beyond a node, things change more. Here's a SuperPod diagram from [here](https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/network-fabrics.html#compute-fabric-576).
+出了 node 之后变化更大。这里引用一张来自文档的 SuperPod 图：<a href='https://docs.nvidia.com/dgx-superpod/reference-architecture-scalable-infrastructure-gb200/latest/network-fabrics.html#compute-fabric-576'>链接</a>。
 
-{% include figure.liquid path="assets/gpu/gb200-superpod.png" class="img-fluid" caption="<b>Figure:</b> a diagram showing a GB200 DGX SuperPod of 576 GPUs." %}
+{% include figure.liquid path="assets/gpu/gb200-superpod.png" class="img-fluid" caption="<b>图：</b> 576 张 GPU 的 GB200 DGX SuperPod 示例。" %}
 
-As you can see, the per-node egress bandwidth increases to `4 * 18 * 400 / 8 = 3.6TB/s`, up from 400GB/s in H100. This improves the effective cross-node rooflines by about 4x since our FLOPs/chip also double. Now we may start to worry about whether we're bottlenecked at the node level rather than the scale-out level.
+可以看到：每 node 的出站带宽提高到 `4 * 18 * 400 / 8 = 3.6TB/s`，相比 H100 的 400GB/s 提升巨大。由于每 chip 的 FLOPs 也翻倍了，这会把跨 node 的有效屋顶线提升约 4 倍。此时我们反而要开始担心：瓶颈是否会落在 node 内，而不是 scale-out 网络。
 
-**Grace Hopper:** NVIDIA also sells GH200 and GB200 systems which pair some number of GPUs with a Grace CPU. For instance, a GH200 has 1 H200 and 1 Grace CPU, while a GB200 system has 2 B200s and 1 Grace CPU. An advantage of this system is that the CPU is connected to the GPUs using a full bandwidth NVLink connection (called NVLink C2C), so you have very high CPU to GPU bandwidth, useful for offloading parameters to host RAM. In other words, for any given GPU, the bandwidth to reach host memory is identical to reaching another GPU’s HBM.
+**Grace Hopper：**NVIDIA 也卖 GH200 与 GB200：把若干 GPU 与 Grace CPU 配对。例如 GH200 是 1 张 H200 + 1 颗 Grace CPU；GB200 是 2 张 B200 + 1 颗 Grace CPU。它的一个优势是：CPU 与 GPU 之间用满带宽 NVLink（NVLink C2C）连接，因此 CPU↔GPU 带宽很高，适合把参数 offload 到 host 内存。换句话说，对某张 GPU 来说，访问 host 内存的带宽与访问另一张 GPU 的 HBM 基本相同。
 
-## Appendix B: More networking details
+## 附录 B：更多网络细节 {#appendix-b-more-networking-details}
 
-Here’s a diagram of an NVLink 4 switch. There are 64 overall NVLink4 ports (each uses 2 physical lanes), and a large crossbar that handles inter-lane switching. TPUs by contrast use optical switches with mirrors that can be dynamically reconfigured.
+下面是 NVLink 4 switch 的结构示意：它总共有 64 个 NVLink4 端口（每个用 2 条物理 lane），内部有一个大的 crossbar 来做 lane 间交换。对比之下，TPU 用的是可动态重配置的光交换机（通过镜面阵列）。
 
-{% include figure.liquid path="assets/gpu/nvlink4.png" class="img-fluid" caption="<b>Figure:</b> a lower level view of a single NVLink4 Switch." %}
+{% include figure.liquid path="assets/gpu/nvlink4.png" class="img-fluid" caption="<b>图：</b> NVLink4 Switch 的更底层视图。" %}
 
-At each level we can be bottlenecked by the available link bandwidth or the total switch bandwidth.
+在每一层，我们都可能被“链路带宽”或“交换机总带宽”卡住。
 
-* **Node level:** at the node level, we have 4 * 1.6TB/s = 6.4TB/s of NVSwitch bandwidth, but each of our 8 GPUs can only egress 450GB/s into the switch, meaning we actually have a peak bandwidth of 450e9 * 8 = 3.6TB/s (full-duplex) within the node.
-* **SU/leaf level:** at the SU level, we have 8 switches connecting 32 nodes in an all-to-all fashion with 1x400 Gbps Infiniband. This gives us 8 * 32 * 400 / 8 = 12.8TB/s of egress bandwidth from the nodes, and we have 8 * 1.6TB/s = 12.8TB/s at the switch level, so both agree precisely.
-* **Spine level:** at the spine level, we have 16 switches connecting 32 leaf switches with 2x400 Gbps links, so we have 32 * 16 * 400 * 2 / 8 = 51.2TB/s of egress bandwidth. The 16 switches give us 16 * 1.6TB/s = 25.6TB/s of bandwidth, so this is the bottleneck at this level.
+* **Node 层：**node 内有 4 个 NVSwitch，总带宽 `4 * 1.6TB/s = 6.4TB/s`；但 8 张 GPU 每张最多只向交换机出站 450GB/s，因此 node 内真正的峰值是 `450e9 * 8 = 3.6TB/s`（全双工）。
+* **SU/leaf 层：**SU 层有 8 个交换机，用 1x400Gbps IB 把 32 个 node 全互联。node 向上出站总带宽 `8 * 32 * 400 / 8 = 12.8TB/s`；交换机侧总带宽 `8 * 1.6TB/s = 12.8TB/s`，两者一致。
+* **Spine 层：**spine 层有 16 个交换机，用 2x400Gbps 链路连 32 个 leaf switch，因此 node 向上出站总带宽 `32 * 16 * 400 * 2 / 8 = 51.2TB/s`。但 16 个交换机给到的带宽只有 `16 * 1.6TB/s = 25.6TB/s`，因此这里交换机带宽成为瓶颈。
 
-Per GPU, this gives us 450GB/s of GPU to GPU bandwidth at the node level, 50GB/s at the SU level, and 25 GB/s at the spine level.
+折算到每 GPU：node 内 GPU↔GPU 带宽 450GB/s；SU 层约 50GB/s；spine 层约 25GB/s。
 
-**GPU empirical AR bandwidth:**
+**GPU 的 AllReduce 实测带宽：**
 
-{% include figure.liquid path="assets/gpu/gpu-all-reduce-bw.png" class="img-fluid" caption="<b>Figure:</b> AllReduce bandwidth on an 8xH100 cluster (intra-node, SHARP disabled)." %}
+{% include figure.liquid path="assets/gpu/gpu-all-reduce-bw.png" class="img-fluid" caption="<b>图：</b> 8xH100 集群（node 内、SHARP 关闭）的 AllReduce 带宽。" %}
 
-TPU v5p bandwidth (1 axis):
+TPU v5p 带宽（单轴）：
 
-{% include figure.liquid path="assets/gpu/tpu-all-reduce-bw.png" class="img-fluid" caption="<b>Figure:</b> AllReduce bandwidth on a TPU v5p 4x4x4 cluster (along one axis)." %}
+{% include figure.liquid path="assets/gpu/tpu-all-reduce-bw.png" class="img-fluid" caption="<b>图：</b> TPU v5p 4x4x4 集群（单轴）的 AllReduce 带宽。" %}
 
-Here’s AllGather bandwidth as well:
+再看 AllGather 带宽：
 
-{% include figure.liquid path="assets/gpu/gpu-all-gather-bw.png" class="img-fluid" caption="<b>Figure:</b> AllGather bandwidth on an 8xH100 cluster (intra-node)." %}
+{% include figure.liquid path="assets/gpu/gpu-all-gather-bw.png" class="img-fluid" caption="<b>图：</b> 8xH100 集群（node 内）的 AllGather 带宽。" %}
 
-{% include figure.liquid path="assets/gpu/tpu-all-gather-bw.png" class="img-fluid" caption="<b>Figure:</b> AllGather bandwidth on a TPU v5e 8x16 cluster (along one axis)." %}
+{% include figure.liquid path="assets/gpu/tpu-all-gather-bw.png" class="img-fluid" caption="<b>图：</b> TPU v5e 8x16 集群（单轴）的 AllGather 带宽。" %}
 
-**More on AllToAll costs:**
+**关于 AllToAll 成本的更多细节：**
 
-Here we can compare the approximation $\min(K / Z) * (Z - 1) / Z$ to the true value of $(1 - ((Z - 1) / Z) ** K) * (Z - 1) / Z$. They’re similar except for small values of $Z$.
+这里我们把近似 $\min(K / Z) * (Z - 1) / Z$ 与精确值 $(1 - ((Z - 1) / Z) ** K) * (Z - 1) / Z$ 做个对比。它们除了在 $Z$ 很小时有差别外，整体很接近。
 
-{% include figure.liquid path="assets/gpu/all-to-all-approx.png" class="img-fluid" caption="<b>Figure:</b> a comparison of the approximate and true cost of a ragged AllToAll as the number of shards increases." %}
+{% include figure.liquid path="assets/gpu/all-to-all-approx.png" class="img-fluid" caption="<b>图：</b> ragged AllToAll 的近似成本与精确成本对比（随 shard 数变化）。" %}
