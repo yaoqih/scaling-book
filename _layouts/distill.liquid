@@ -42,16 +42,24 @@
             "katex": {
               "delimiters": [
                 {
-                  "left": "$",
-                  "right": "$",
-                  "display": false
-                },
-                {
                   "left": "$$",
                   "right": "$$",
                   "display": true
+                },
+                {
+                  "left": "$",
+                  "right": "$",
+                  "display": false
                 }
-              ]
+              ],
+              "macros": {
+                "\\red": "\\textcolor{red}{#1}",
+                "\\green": "\\textcolor{green}{#1}",
+                "\\blue": "\\textcolor{blue}{#1}",
+                "\\purple": "\\textcolor{purple}{#1}",
+                "\\orange": "\\textcolor{orange}{#1}",
+                "\\gray": "\\textcolor{gray}{#1}"
+              }
             }
           }
     </script>

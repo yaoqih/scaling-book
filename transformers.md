@@ -90,16 +90,9 @@ _styles: >
 
 ## 点积计数
 
-先从向量 $$x$$、$$y$$ 和矩阵 $$A$$、$$B$$ 开始，形状如下：
+先从向量 $x$、$y$ 和矩阵 $A$、$B$ 开始，形状如下：
 
 $$
-\def \red#1{\textcolor{red}{#1}}
-\def \green#1{\textcolor{green}{#1}}
-\def \blue#1{\textcolor{blue}{#1}}
-\def \purple#1{\textcolor{purple}{#1}}
-\def \orange#1{\textcolor{orange}{#1}}
-\def \gray#1{\textcolor{gray}{#1}}
-
 \begin{array}{cc}
 \textrm{数组}  & \textrm{形状} \\ \hline
 x               & \textrm{[P]}   \\
@@ -110,10 +103,10 @@ B               & \textrm{[P M]} \\
 \end{array}
 $$
 
-- 向量点积 $$x \cdot y$$ 需要 $$P$$ 次加法与 $$P$$ 次乘法，总计 $$2P$$ 次浮点运算（FLOPs）。
-- 矩阵-向量乘 $$Ax$$ 相当于对 $$A$$ 的每一行做一次点积，共 $$N$$ 次点积，因此是 $$2NP$$ FLOPs。
-- 矩阵-矩阵乘 $$AB$$ 可以看成对 $$B$$ 的每一列做一次矩阵-向量乘；共有 $$M$$ 列，因此总计 $$2NPM$$ FLOPs。
-- 更一般地，如果有更高维数组 $$C$$ 与 $$D$$，其中一些维度是 <span style="color:red">缩并维度（CONTRACTING）</span>，一些维度是 <span style="color:blue">批维度（BATCHING）</span>（例如 $$C[\blue{GH}IJ\red{KL}], D[\blue{GH}MN\red{KL}]$$），那么这次 contraction 的 FLOPs 开销等于：把所有维度相乘（批维度与缩并维度只算一次），再乘以 2（例如 $$2\blue{GH}IJMN\red{KL}$$）。注意：一个维度只有同时出现在两个乘数里才算 batching。（如果完全没有缩并维度，只是逐元素乘，那么就不需要那个系数 2。）
+- 向量点积 $x \cdot y$ 需要 $P$ 次加法与 $P$ 次乘法，总计 $2P$ 次浮点运算（FLOPs）。
+- 矩阵-向量乘 $Ax$ 相当于对 $A$ 的每一行做一次点积，共 $N$ 次点积，因此是 $2NP$ FLOPs。
+- 矩阵-矩阵乘 $AB$ 可以看成对 $B$ 的每一列做一次矩阵-向量乘；共有 $M$ 列，因此总计 $2NPM$ FLOPs。
+- 更一般地，如果有更高维数组 $C$ 与 $D$，其中一些维度是 <span style="color:red">缩并维度（CONTRACTING）</span>，一些维度是 <span style="color:blue">批维度（BATCHING）</span>（例如 $C[\blue{GH}IJ\red{KL}], D[\blue{GH}MN\red{KL}]$），那么这次 contraction 的 FLOPs 开销等于：把所有维度相乘（批维度与缩并维度只算一次），再乘以 2（例如 $2\blue{GH}IJMN\red{KL}$）。注意：一个维度只有同时出现在两个乘数里才算 batching。（如果完全没有缩并维度，只是逐元素乘，那么就不需要那个系数 2。）
 
 $$
 \begin{array}{ccc}
@@ -130,7 +123,7 @@ AB         & 2NPM & NP + PM \\
 \end{array}
 $$
 
-你可以特别记住：矩阵-矩阵乘法的*计算量*是三次增长 $$O(N^3)$$，而数据搬运只需要二次增长 $$O(N^2)$$。也就是说矩阵越大，反而越容易把算力“喂满”（更容易变成算力受限）。这在算法里非常少见，也解释了为什么我们喜欢用以矩阵乘法为主的架构——它天生适合规模化！
+你可以特别记住：矩阵-矩阵乘法的*计算量*是三次增长 $O(N^3)$，而数据搬运只需要二次增长 $O(N^2)$。也就是说矩阵越大，反而越容易把算力“喂满”（更容易变成算力受限）。这在算法里非常少见，也解释了为什么我们喜欢用以矩阵乘法为主的架构——它天生适合规模化！
 
 {% include figure.liquid path="assets/img/matmul-flops.gif" class="img-fluid" %}
 
@@ -146,9 +139,9 @@ $$\frac{\partial L}{\partial B} = \frac{\partial L}{\partial C}\frac{\partial C}
 
 $$\frac{\partial L}{\partial A} = \frac{\partial L}{\partial C}\frac{\partial C}{\partial A} = \left(\frac{\partial L}{\partial C}\right) B^T$$
 
-同样是 $2NPM$ FLOPs，因为 **dL/dC** 的形状是 $$[N, M]$$。虽然这不是“对参数的导数”，但它会被用于更前一层的参数梯度计算（正如 dL/dC 被用于上面 dL/dB 的计算）。
+同样是 $2NPM$ FLOPs，因为 **dL/dC** 的形状是 $[N, M]$。虽然这不是“对参数的导数”，但它会被用于更前一层的参数梯度计算（正如 dL/dC 被用于上面 dL/dB 的计算）。
 
-把前向与反向加起来：**训练时总 FLOPs 是 6NPM**，而推理时只是 2NPM（前向）。也就是说：前向 2NPM，反向 4NPM。由于 $$PM$$ 正好是这张矩阵的参数量，这也就是著名的近似：训练时 Transformer 的 FLOPs 约为 $$6 \cdot \text{参数量} \cdot \text{token 数}$$——每个 token 需要 $$6 \cdot \text{参数量}$$ FLOPs。后面我们会给出更严谨一点的推导。
+把前向与反向加起来：**训练时总 FLOPs 是 6NPM**，而推理时只是 2NPM（前向）。也就是说：前向 2NPM，反向 4NPM。由于 $PM$ 正好是这张矩阵的参数量，这也就是著名的近似：训练时 Transformer 的 FLOPs 约为 $6 \cdot \text{参数量} \cdot \text{token 数}$——每个 token 需要 $6 \cdot \text{参数量}$ FLOPs。后面我们会给出更严谨一点的推导。
 
 ## Transformer 记账
 
@@ -199,7 +192,7 @@ A[B,T,\red{N}, \red{H}] \cdot W_{O}[\red{N}, \red{H}, D] & 6BTDNH & DNH \\[10pt]
 \end{array}
 $$
 
-而点积注意力（dot-product attention）会更“绕”一点：它基本等价于一个 $$TH \cdot HS$$ 的 matmul（在 $$B$$ 与 $$K$$ 维上做 batch），加一个 softmax，再做一个 $$TS \cdot SH$$ 的 matmul（同样在 $$B$$ 与 $$K$$ 上 batch）。我们用蓝色标出 batch 维：
+而点积注意力（dot-product attention）会更“绕”一点：它基本等价于一个 $TH \cdot HS$ 的 matmul（在 $B$ 与 $K$ 维上做 batch），加一个 softmax，再做一个 $TS \cdot SH$ 的 matmul（同样在 $B$ 与 $K$ 上 batch）。我们用蓝色标出 batch 维：
 
 $$
 \begin{array}{cc}
@@ -240,11 +233,11 @@ $$
 \end{align*}
 $$
 
-这就得到一个著名的经验法则：在忽略注意力 FLOPs 的情况下，dense Transformer 的训练 FLOPs 约为 $$6 \cdot \text{token 数} \cdot \text{参数量}$$。（unembedding 也是类似的 matmul：$6BTDV$ FLOPs、$DV$ 参数量，因此也符合这条法则。）
+这就得到一个著名的经验法则：在忽略注意力 FLOPs 的情况下，dense Transformer 的训练 FLOPs 约为 $6 \cdot \text{token 数} \cdot \text{参数量}$。（unembedding 也是类似的 matmul：$6BTDV$ FLOPs、$DV$ 参数量，因此也符合这条法则。）
 
 ### 注意力成本随上下文长度的占比
 
-如果把点积注意力的成本也算进去，并假设 $$F=4D$$、$$D=NH$$（常见设置）、以及 $$N=K$$：
+如果把点积注意力的成本也算进去，并假设 $F=4D$、$D=NH$（常见设置）、以及 $N=K$：
 
 $$\small{\frac{\textrm{attention FLOPs}}{\textrm{matmul FLOPs}} = \frac{12BT^2NH}{18BTDF + 24BTDNH} = \frac{12BT^2D}{4*18 BTD^2 + 24 BTD^2} = \frac{12BT^2D}{96 BTD^2} = \frac{T}{8D}}$$
 
@@ -262,15 +255,15 @@ $$\small{\frac{\textrm{attention FLOPs}}{\textrm{matmul FLOPs}} = \frac{12BT^2NH
 
 ### 梯度检查点（checkpointing）
 
-从算法角度看，反向传播是在用计算换内存：如果想避免反向计算变成 $$O(n_\text{layers}^2)$$ 的 FLOPs，你通常需要 **$$O(n_\text{layers})$$ 的内存**来保存前向过程中产生的中间激活。虽然这比“二次计算”更好，但内存代价非常夸张：假设一个模型的 $$B \cdot T = 4M$$（每个 batch 总 token 数 4M）、L=64、D=8192，并且我们尽量避免任何不必要的反向重算，那么大约需要保存 $$2 * 20$$ 个中间激活节点，bfloat16 下总量约为 $$2 * 20 * B * T * D * L = 84TB$$。其中 20 大致来自于上面那张 Transformer 图里“需要保留的中间节点数”，例如：
+从算法角度看，反向传播是在用计算换内存：如果想避免反向计算变成 $O(n_\text{layers}^2)$ 的 FLOPs，你通常需要 **$O(n_\text{layers})$ 的内存**来保存前向过程中产生的中间激活。虽然这比“二次计算”更好，但内存代价非常夸张：假设一个模型的 $B \cdot T = 4M$（每个 batch 总 token 数 4M）、L=64、D=8192，并且我们尽量避免任何不必要的反向重算，那么大约需要保存 $2 * 20$ 个中间激活节点，bfloat16 下总量约为 $2 * 20 * B * T * D * L = 84TB$。其中 20 大致来自于上面那张 Transformer 图里“需要保留的中间节点数”，例如：
 
 $$f(x) = \exp(g(x))$$
 
 $$\frac{df}{dx} = \exp(g(x)) \cdot \frac{dg}{dx}$$
 
-为了避免重算，我们需要保存 $$g(x)$$ 以及 $$\exp(g(x))$$。为了不把内存吃爆，我们可以选择只保存一部分中间激活。常见策略有：
+为了避免重算，我们需要保存 $g(x)$ 以及 $\exp(g(x))$。为了不把内存吃爆，我们可以选择只保存一部分中间激活。常见策略有：
 
-* **Block remat：** 只保存每一层的输入。这是最激进的一种：每层只存 1 个 checkpoint，上面例子里只需要保存 4.2TB。但代价是反向里几乎要重做全部前向 FLOPs，等价于把 FLOPs 从 $$6ND$$ 提升到接近 $$8ND$$。
+* **Block remat：** 只保存每一层的输入。这是最激进的一种：每层只存 1 个 checkpoint，上面例子里只需要保存 4.2TB。但代价是反向里几乎要重做全部前向 FLOPs，等价于把 FLOPs 从 $6ND$ 提升到接近 $8ND$。
 * **只存大 matmul：** 另一个简单策略是只保存大矩阵乘法的输出。这能避免在反向里重算大 matmul，但仍会重算一些激活函数与注意力里的部分操作。这样每层要保存的“节点数”可以从 20 降到接近 7。
 
 这当然不是完整列表。在 JAX 里，通常用 `jax.remat` / `jax.checkpoint` 来控制（更多见[这里](https://jax.readthedocs.io/en/latest/_autosummary/jax.checkpoint.html)）。
@@ -296,8 +289,8 @@ $$\frac{df}{dx} = \exp(g(x)) \cdot \frac{dg}{dx}$$
 | **Vocab**     | DV (total, not per-layer) | 12BTDV                        |
 
 * MLP 的参数量通常主导总参数量；并且只要序列长度 $T < 8D$，MLP 也会主导 FLOPs 预算。
-* 在合理上下文长度下，训练总 FLOPs 可以用 $$6 \cdot \text{num_params} \cdot \text{num_tokens}$$ 很好地近似。
-* 推理时，每条请求的 KV cache 大约是 $$2 \cdot S \cdot L \cdot K \cdot H$$（K 为 KV heads 数）；一些结构改动可以把它降下来。
+* 在合理上下文长度下，训练总 FLOPs 可以用 $6 \cdot \text{num_params} \cdot \text{num_tokens}$ 很好地近似。
+* 推理时，每条请求的 KV cache 大约是 $2 \cdot S \cdot L \cdot K \cdot H$（K 为 KV heads 数）；一些结构改动可以把它降下来。
 
 ## 练习题
 
@@ -305,9 +298,9 @@ $$\frac{df}{dx} = \exp(g(x)) \cdot \frac{dg}{dx}$$
 
 {% details 点此查看答案 %}
 
-1. 总参数量近似为 $$L \cdot (3DF + 4DNH + D) + 2DV$$。代入数值：$$64 \cdot (3 \cdot 4e3 \cdot 16e3 + 4 \cdot 4e3 \cdot 4e3 + 4e3) + 2 \cdot 4e3 \cdot 32e3 = 16e9$$，约 16B 参数。
-2. 注意力参数占比一般为 $$4DNH / (4DNH + 3DF) = 4D^2 / (4D^2 + 12D^2) = 1/4$$，也就是约 1/4 的参数在注意力里。
-3. 每个 token 的 KV cache（int8）大小是 $$2 \cdot L \cdot N \cdot H = 2 \cdot 64 \cdot 4096$$，约 `512kB / token`。
+1. 总参数量近似为 $L \cdot (3DF + 4DNH + D) + 2DV$。代入数值：$64 \cdot (3 \cdot 4e3 \cdot 16e3 + 4 \cdot 4e3 \cdot 4e3 + 4e3) + 2 \cdot 4e3 \cdot 32e3 = 16e9$，约 16B 参数。
+2. 注意力参数占比一般为 $4DNH / (4DNH + 3DF) = 4D^2 / (4D^2 + 12D^2) = 1/4$，也就是约 1/4 的参数在注意力里。
+3. 每个 token 的 KV cache（int8）大小是 $2 \cdot L \cdot N \cdot H = 2 \cdot 64 \cdot 4096$，约 `512kB / token`。
 
 {% enddetails %}
 
@@ -315,7 +308,7 @@ $$\frac{df}{dx} = \exp(g(x)) \cdot \frac{dg}{dx}$$
 
 {% details 点此查看答案 %}
 
-这次操作的“理论 FLOPs”是 $$2 \cdot B \cdot D \cdot F$$。但由于计算没有沿 Z 维分片，我们实际上多做了 Z 份 FLOPs，因此总 FLOPs 是 $$2 \cdot B \cdot D \cdot F \cdot Z$$。而计算沿其他维分片，因此每设备的 FLOPs 大致为 $$2 \cdot B \cdot D \cdot F / (X \cdot Y)$$。
+这次操作的“理论 FLOPs”是 $2 \cdot B \cdot D \cdot F$。但由于计算没有沿 Z 维分片，我们实际上多做了 Z 份 FLOPs，因此总 FLOPs 是 $2 \cdot B \cdot D \cdot F \cdot Z$。而计算沿其他维分片，因此每设备的 FLOPs 大致为 $2 \cdot B \cdot D \cdot F / (X \cdot Y)$。
 
 {% enddetails %}
 
@@ -323,7 +316,7 @@ $$\frac{df}{dx} = \exp(g(x)) \cdot \frac{dg}{dx}$$
 
 {% details 点此查看答案 %}
 
-按上面的规则：I 与 J 是缩并维度，K/L/M/N/O 是非缩并维度；没有 batching 维，因此 FLOPs 是 $$2 \cdot I \cdot J \cdot K \cdot L \cdot M \cdot N \cdot O$$（所有维度乘起来再乘 2）。如果有共享轴（batching），它只会被算一次。
+按上面的规则：I 与 J 是缩并维度，K/L/M/N/O 是非缩并维度；没有 batching 维，因此 FLOPs 是 $2 \cdot I \cdot J \cdot K \cdot L \cdot M \cdot N \cdot O$（所有维度乘起来再乘 2）。如果有共享轴（batching），它只会被算一次。
 
 {% enddetails %}
 
@@ -331,7 +324,7 @@ $$\frac{df}{dx} = \exp(g(x)) \cdot \frac{dg}{dx}$$
 
 {% details 点此查看答案 %}
 
-自注意力需要加载 $$Q$$、$$K$$、$$V$$，计算 $$\text{softmax}(Q \cdot K) \cdot V$$，再把结果写回 HBM。实际会用 Flash Attention，因此这里的估算有一些 caveat；但粗略来说，bf16 的自注意力做的是：
+自注意力需要加载 $Q$、$K$、$V$，计算 $\text{softmax}(Q \cdot K) \cdot V$，再把结果写回 HBM。实际会用 Flash Attention，因此这里的估算有一些 caveat；但粗略来说，bf16 的自注意力做的是：
 
 $$\text{Q[B,T,N,H]} \rightarrow_\text{reshape} \text{Q[B, T, K, G, H]} \cdot \text{K[B, S, K, H]} \rightarrow \text{O[B, T, S, K, G]}$$
 
@@ -339,9 +332,9 @@ $$U=\text{softmax}_S(\text{O[B, T, S, K, G]})$$
 
 $$\text{U[B, T, S, K, G]} \cdot \text{V[B, S, K, H]} \rightarrow \text{X[B, T, K, G, H]}$$
 
-总字节数是 $$2 * \text{sizeof}(Q) + 2 * \text{sizeof(K or V)} = 4BTNH + 4BSKH = 4BHK * (TG + S)$$，总 FLOPs 是 $$4BTSNH + O(BTSN)$$，因此算术强度是 $$4BTSKGH / (4BHK * (TG + S))$$。
+总字节数是 $2 * \text{sizeof}(Q) + 2 * \text{sizeof(K or V)} = 4BTNH + 4BSKH = 4BHK * (TG + S)$，总 FLOPs 是 $4BTSNH + O(BTSN)$，因此算术强度是 $4BTSKGH / (4BHK * (TG + S))$。
 
-prefill 时 $$S=T$$，算术强度是 $$4BT^2KGH / 4BHKT \cdot (G+1) = TG/(G + 1) = O(T)$$。generation 时 $$T=1$$，得到 $$4BSKGH / (4BHK \cdot (G + S)) = SG / (G + S) \rightarrow G$$（假设 $$S$$ 很大）。从某种解读下，在不做 sequence 分片时，prefill/训练阶段自注意力在 S=240 左右就会算力受限；generation 阶段由于 $$G$$ 很小，基本不可能算力受限。不过你也能看到：增大 $$G$$ 会让它更接近算力受限。
+prefill 时 $S=T$，算术强度是 $4BT^2KGH / 4BHKT \cdot (G+1) = TG/(G + 1) = O(T)$。generation 时 $T=1$，得到 $4BSKGH / (4BHK \cdot (G + S)) = SG / (G + S) \rightarrow G$（假设 $S$ 很大）。从某种解读下，在不做 sequence 分片时，prefill/训练阶段自注意力在 S=240 左右就会算力受限；generation 阶段由于 $G$ 很小，基本不可能算力受限。不过你也能看到：增大 $G$ 会让它更接近算力受限。
 
 {% enddetails %}
 
@@ -349,7 +342,7 @@ prefill 时 $$S=T$$，算术强度是 $$4BT^2KGH / 4BHKT \cdot (G+1) = TG/(G + 1
 
 {% details 点此查看答案 %}
 
-这等价于解 $$24BTDNH = 12BT^2NH$$。化简得到 $$2D=T$$。例如 $$D=4096$$ 时，$T=8192$。这说明：对大多数常见上下文长度，matmul FLOPs 通常更大。
+这等价于解 $24BTDNH = 12BT^2NH$。化简得到 $2D=T$。例如 $D=4096$ 时，$T=8192$。这说明：对大多数常见上下文长度，matmul FLOPs 通常更大。
 
 {% enddetails %}
 
@@ -407,20 +400,20 @@ $$4 \; B \, T^{2} \, N \, H.$$
 
 对于“把 Transformer 扩展到超长上下文”，传统的反对意见是：注意力的 FLOPs 与内存占用会随上下文长度二次增长。确实，注意力里的 QK 乘法的形状是 $[B, T, S, N]$：B 是 batch size，S/T 是 Q 与 K 的序列维度，N 是 head 数。但这句话有几个很关键的 caveat：
 
-1. 如前所述，尽管是二次增长，但注意力 FLOPs 只有在 $$S > 8\cdot D$$ 时才会主导；而且训练时，一张注意力矩阵的内存相比于内存里那堆权重与 activation checkpoints（尤其是被分片后）其实并不算大。
+1. 如前所述，尽管是二次增长，但注意力 FLOPs 只有在 $S > 8\cdot D$ 时才会主导；而且训练时，一张注意力矩阵的内存相比于内存里那堆权重与 activation checkpoints（尤其是被分片后）其实并不算大。
 2. 我们不需要把整张注意力矩阵物化出来才能算注意力！我们可以按块计算局部的和与最大值，从头到尾都只物化一小块。总 FLOPs 仍是二次的，但内存压力会大幅降低。
 
 第二点最早由 [Rabe 等人（2021）](https://arxiv.org/abs/2112.05682) 提出，后来在 [Flash Attention 论文](https://arxiv.org/abs/2205.14135)（Dao 等人，2022）里系统化。核心思路是：把 K/V 按块切开；对每块计算局部 softmax 与一些辅助统计量，再把统计量传给下一块，让下一块把自己这块的信息融合进去。具体而言，我们维护：
 
-1. **M：** 沿序列维度 $$q\cdot k$$ 的 running max
+1. **M：** 沿序列维度 $q\cdot k$ 的 running max
 2. **O：** running 的完整注意力输出（softmax 后乘 V 的累计结果）
-3. **L：** running 的分母 $$\sum_i \exp(q \cdot k_i - \text{running max})$$
+3. **L：** running 的分母 $\sum_i \exp(q \cdot k_i - \text{running max})$
 
 借助这些量，我们就能用常数级内存更新新的 max、running sum 与 running output。用“很粗略”的方式写，注意力大概是：
 
 $$\text{Attn}(Q, K, V) = \sum_i \frac{\exp(Q \cdot K_i - \max_j Q \cdot K_j) V_i}{\sum_l \exp(Q \cdot K_l - \max_j Q \cdot K_j)}$$
 
-其中减去 max 是为了数值稳定；由于 $$\sum_i \exp(a_i + b)=\exp(b)\sum \exp(a)$$，这个变换不会改变结果。只看上面分母：假设 key 向量被切成两个相邻块 $$K^1$$ 与 $$K^2$$，分别计算局部 softmax 的和 $$L^1$$ 与 $$L^2$$：
+其中减去 max 是为了数值稳定；由于 $\sum_i \exp(a_i + b)=\exp(b)\sum \exp(a)$，这个变换不会改变结果。只看上面分母：假设 key 向量被切成两个相邻块 $K^1$ 与 $K^2$，分别计算局部 softmax 的和 $L^1$ 与 $L^2$：
 
 $$L^1 = \sum_i \exp(Q \cdot K_i^1 - \max_j Q \cdot K_j^1)$$
 
