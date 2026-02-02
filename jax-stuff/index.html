@@ -1,0 +1,456 @@
+<!DOCTYPE html> <html> <head> <meta http-equiv="Content-Type" content="text/html; charset=UTF-8"> <meta charset="utf-8"> <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no"> <meta http-equiv="X-UA-Compatible" content="IE=edge"> <title> JAX 上的 TPU 编程 | How To Scale Your Model </title> <meta name="author" content=" "> <meta name="description" content="如何用 JAX 高效地把 TPU 跑满！本节大量内容改写自 &lt;a href='https://jax.readthedocs.io/en/latest/jep/14273-shard-map.html'&gt;这篇&lt;/a&gt;。你也可以在 &lt;a href='https://colab.sandbox.google.com/'&gt;Google Colab&lt;/a&gt; 上用免费的 TPU 跑一跑文中的代码示例。"> <meta name="keywords" content="scaling, jax, llms, transformers, tpus, google, deepmind, parallelism, pallas"> <link rel="stylesheet" href="/scaling-book/assets/css/bootstrap.min.css?a4b3f509e79c54a512b890d73235ef04"> <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/mdbootstrap@4.20.0/css/mdb.min.css" integrity="sha256-jpjYvU3G3N6nrrBwXJoVEYI/0zw8htfFnhT9ljN3JJw=" crossorigin="anonymous"> <link defer rel="stylesheet" href="/scaling-book/assets/css/academicons.min.css?f0b7046b84e425c55f3463ac249818f5"> <link defer rel="stylesheet" href="/scaling-book/assets/css/scholar-icons.css?62b2ac103a88034e6882a5be5f3e2772"> <link defer rel="stylesheet" type="text/css" href="https://fonts.googleapis.com/css?family=Roboto:300,400,500,700|Roboto+Slab:100,300,400,500,700|Material+Icons&amp;display=swap"> <link defer rel="stylesheet" href="/scaling-book/assets/css/jekyll-pygments-themes-vs.css?4ee1a2facd1a8a76347f4bd43a740500" media="" id="highlight_theme_light"> <link rel="shortcut icon" href="/scaling-book/assets/img/favicon.ico?fddbd8c2ec231ba2060e67c85de32a55"> <link rel="stylesheet" href="/scaling-book/assets/css/main.css?d41d8cd98f00b204e9800998ecf8427e"> <link rel="canonical" href="https://jax-ml.github.io/scaling-book/jax-stuff/"> <script src="/scaling-book/assets/js/theme.js?9a0c749ec5240d9cda97bc72359a72c0"></script> <link defer rel="stylesheet" href="/scaling-book/assets/css/jekyll-pygments-themes-native.css?5847e5ed4a4568527aa6cfab446049ca" media="none" id="highlight_theme_dark"> <script>
+    initTheme();
+  </script> <script src="/scaling-book/assets/js/distillpub/template.v2.js"></script> <script src="/scaling-book/assets/js/distillpub/transforms.v2.js"></script> <style type="text/css">{{page._styles}}</style> </head> <body> <d-front-matter> <script async type="text/json">
+      {
+            "title": "JAX 上的 TPU 编程",
+            "description": "如何用 JAX 高效地把 TPU 跑满！本节大量内容改写自 <a href='https://jax.readthedocs.io/en/latest/jep/14273-shard-map.html'>这篇</a>。你也可以在 <a href='https://colab.sandbox.google.com/'>Google Colab</a> 上用免费的 TPU 跑一跑文中的代码示例。",
+            "published": "February 04, 2025",
+            "authors": [
+              
+              {
+                "author": "Jacob Austin",
+                "authorURL": "https://www.jacobaustin.org/",
+                "affiliations": [
+                  {
+                    "name": "Google DeepMind",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Sholto Douglas",
+                "authorURL": "https://x.com/_sholtodouglas",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Roy Frostig",
+                "authorURL": "https://cs.stanford.edu/~rfrostig/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Anselm Levskaya",
+                "authorURL": "https://anselmlevskaya.com/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Charlie Chen",
+                "authorURL": "https://x.com/charliexychen",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Sharad Vikram",
+                "authorURL": "https://sharadvikram.com/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Federico Lebron",
+                "authorURL": "https://fedelebron.com/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Peter Choy",
+                "authorURL": "https://x.com/pchoy95",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Vinay Ramasesh",
+                "authorURL": "https://x.com/vinayramasesh",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Albert Webson",
+                "authorURL": "https://representation.ai/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Yash Katariya",
+                "authorURL": "https://x.com/yashk2810",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Reiner Pope<sup>*</sup>",
+                "authorURL": "https://x.com/reinerpope",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              }
+              
+            ],
+            "katex": {
+              "delimiters": [
+                {
+                  "left": "$$",
+                  "right": "$$",
+                  "display": true
+                },
+                {
+                  "left": "$",
+                  "right": "$",
+                  "display": false
+                }
+              ],
+              "macros": {
+                "\\red": "\\textcolor{red}{#1}",
+                "\\green": "\\textcolor{green}{#1}",
+                "\\blue": "\\textcolor{blue}{#1}",
+                "\\purple": "\\textcolor{purple}{#1}",
+                "\\orange": "\\textcolor{orange}{#1}",
+                "\\gray": "\\textcolor{gray}{#1}"
+              }
+            }
+          }
+    </script> </d-front-matter> <header> <script>
+    function goToTop() {
+      document.body.scrollTop = 0; // For Safari
+      document.documentElement.scrollTop = 0; // For Chrome, Firefox, IE and Opera
+    }
+
+    // When the user scrolls down 20px from the top of the document, show the button
+    window.onscroll = function() {scrollFunction()};
+
+    function scrollFunction() {
+      // Get the button:
+      let mybutton = document.getElementById("top-button");
+      if (!mybutton) return;
+
+      if (document.body.scrollTop > 40 || document.documentElement.scrollTop > 40) {
+        mybutton.style.display = "block";
+      } else {
+        mybutton.style.display = "none";
+      }
+  }
+  </script> <nav id="navbar" class="navbar navbar-light navbar-expand-sm fixed-top" role="navigation"> <div class="container"> <a class="navbar-brand title font-weight-lighter" href="/scaling-book"> How To Scale Your Model </a> <button class="navbar-toggler collapsed ml-auto" type="button" data-toggle="collapse" data-target="#navbarNav" aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation"> <span class="sr-only">Toggle navigation</span> <span class="icon-bar top-bar"></span> <span class="icon-bar middle-bar"></span> <span class="icon-bar bottom-bar"></span> </button> <div class="left-button section-button"><a href="../profiling"><svg viewbox="-78.5 0 512 512"><path d="M257 64L291 98 128 262 291 426 257 460 61 262 257 64Z"></path></svg></a></div> <div class="right-button section-button"><a href="../conclusion"><svg viewbox="-78.5 0 512 512"><path d="M98 460L64 426 227 262 64 98 98 64 294 262 98 460Z"></path></svg></a></div> <div class="collapse navbar-collapse text-right" id="navbarNav"> <ul class="navbar-nav ml-auto flex-nowrap"> <li class="nav-item "> <a class="nav-link" href="/scaling-book/"> </a> </li> <li class="nav-item nav-hidden"><a class="nav-link" href="../profiling">Previous Part</a></li> <li class="nav-item nav-hidden"><a class="nav-link" href="../conclusion">Next Part</a></li> <li class="nav-item dropdown "> <a class="nav-link dropdown-toggle" href="#" id="navbarDropdown" role="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"> <i class="ti ti-list dropdown-icon"></i> <span class="dropdown-text">目录</span> </a> <div class="dropdown-menu dropdown-menu-right" aria-labelledby="navbarDropdown"> <a class="dropdown-item " href="/scaling-book/index">第 0 部分：导言</a> <a class="dropdown-item " href="/scaling-book/roofline">第 1 部分：屋顶线入门</a> <a class="dropdown-item " href="/scaling-book/tpus">第 2 部分：TPU 全解析</a> <a class="dropdown-item " href="/scaling-book/sharding">第 3 部分：分片矩阵乘</a> <a class="dropdown-item " href="/scaling-book/transformers">第 4 部分：Transformer</a> <a class="dropdown-item " href="/scaling-book/training">第 5 部分：训练</a> <a class="dropdown-item " href="/scaling-book/applied-training">第 6 部分：训练 LLaMA</a> <a class="dropdown-item " href="/scaling-book/inference">第 7 部分：推理</a> <a class="dropdown-item " href="/scaling-book/applied-inference">第 8 部分：部署 LLaMA</a> <a class="dropdown-item " href="/scaling-book/profiling">第 9 部分：性能分析</a> <a class="dropdown-item " href="/scaling-book/jax-stuff">第 10 部分：JAX 全解析</a> <a class="dropdown-item " href="/scaling-book/conclusion">第 11 部分：结语</a> <a class="dropdown-item " href="/scaling-book/gpus">第 12 部分：GPU</a> </div> </li> <li class="toggle-container"> <button id="light-toggle" title="Change theme"> <i class="ti ti-sun-moon" id="light-toggle-system"></i> <i class="ti ti-moon-filled" id="light-toggle-dark"></i> <i class="ti ti-sun-filled" id="light-toggle-light"></i> </button> </li> </ul> </div> </div> </nav> <progress id="progress" value="0"> <div class="progress-container"> <span class="progress-bar"></span> </div> </progress> </header> <div class="post distill"> <d-title> <h1>JAX 上的 TPU 编程</h1> <p>Part 10 of <a href="/scaling-book">How To Scale Your Model</a> (<a href="../profiling">第 9 部分：性能分析</a> | <a href="../conclusion">第 11 部分：结语与延伸阅读</a>)</p> <p>如何用 JAX 高效地把 TPU 跑满！本节大量内容改写自 <a href="https://jax.readthedocs.io/en/latest/jep/14273-shard-map.html" rel="external nofollow noopener" target="_blank">这篇</a>。你也可以在 <a href="https://colab.sandbox.google.com/" rel="external nofollow noopener" target="_blank">Google Colab</a> 上用免费的 TPU 跑一跑文中的代码示例。</p> </d-title> <d-byline></d-byline> <d-article> <d-contents> <nav class="l-text figcaption"> <h3>Contents</h3> <div> <a href="#how-does-parallelism-work-in-jax">JAX 里的并行是怎么运作的？</a> </div> <div> <a href="#"></a> </div> <ul> <li> <a href="#auto-sharding-mode">自动分片模式</a> </li> <li> <a href="#explicit-sharding-mode">显式分片模式</a> </li> <li> <a href="#manual-sharding-mode-via-shard_map">手动分片模式：shard_map</a> </li> </ul> <div> <a href="#worked-problems">练习题</a> </div> </nav> </d-contents> <h2 id="how-does-parallelism-work-in-jax">JAX 里的并行是怎么运作的？</h2> <p>在多设备并行编程这件事上，JAX 大致提供了三套思路：</p> <ol> <li> <strong>编译器你来开！</strong> 让 XLA 编译器自动把数组分片，并自动决定需要加什么通信才能让程序跑起来。这样你可以把一个单设备程序，几乎不改代码就扩到成千上万颗芯片上。</li> <li> <strong>JAX 你来开！</strong> 自动并行很爽，但编译器偶尔也会“整活”。显式分片让你照常写单设备代码，但由 JAX 来负责分片传播（而不是编译器）。这样，当你的意图不明确时，JAX 可以直接问你：你到底想要什么？</li> <li> <strong>别替我猜，让我明写！</strong> 编译器很强，但有时它会加你不想要的通信。某些场景下我们就想把通信写死：我只执行这些，不多也不少。</li> </ol> <table> <thead> <tr> <th style="text-align: center">模式</th> <th style="text-align: center">视角</th> <th style="text-align: center">显式分片？</th> <th style="text-align: center">显式集合通信？</th> </tr> </thead> <tbody> <tr> <td style="text-align: center">Auto</td> <td style="text-align: center">全局</td> <td style="text-align: center">❌</td> <td style="text-align: center">❌</td> </tr> <tr> <td style="text-align: center">Explicit</td> <td style="text-align: center">全局</td> <td style="text-align: center">✅</td> <td style="text-align: center">❌</td> </tr> <tr> <td style="text-align: center">Manual</td> <td style="text-align: center">每设备</td> <td style="text-align: center">✅</td> <td style="text-align: center">✅</td> </tr> </tbody> </table> <p>对应地，JAX 也为这三种模式各提供了一套 API：</p> <ol> <li> <code class="language-plaintext highlighter-rouge">jax.jit</code>（mesh 轴是 <code class="language-plaintext highlighter-rouge">Auto</code>）允许你把任何现有的 JAX 函数直接拿来，用分片输入去调用。JAX 会走 XLA 的 <a href="https://openxla.org/shardy" rel="external nofollow noopener" target="_blank">Shardy</a> 编译器，自动并行化你的程序。需要时，XLA 会替你插入通信（AllGather、ReduceScatter、AllReduce 等），让现有算子在多芯片上仍保持原语义。它并不完美，但大多数情况下确实能让你在不改代码的情况下，把程序扩到任意规模。</li> <li> <code class="language-plaintext highlighter-rouge">jax.jit</code>（mesh 轴是 <code class="language-plaintext highlighter-rouge">Explicit</code>）看起来跟 (1) 很像，但它把“分片传播”从 XLA 拉回到了 JAX 层：数组的 sharding 成了 JAX 类型系统的一部分。于是，当 JAX 检测到“这里该怎么通信”不明确时，它会在 trace 时直接报错，让用户补足信息。</li> <li> <code class="language-plaintext highlighter-rouge">jax.shard_map</code> 更偏手工：你看到的是每个设备的局部视图，想通信就得自己写。比如：有个分片数组，但你想每个设备都拿到全集？加个 <code class="language-plaintext highlighter-rouge">jax.lax.all_gather</code>。想跨设备求和？加个 <code class="language-plaintext highlighter-rouge">jax.lax.psum</code>（AllReduce）。写起来更费劲，但更不容易发生“编译器替你做了你不想要的事”。</li> </ol> <h3 id="auto-sharding-mode">自动分片模式</h3> <p><code class="language-plaintext highlighter-rouge">jax.jit</code> 在 JAX 里其实扮演两个角色。顾名思义，它会把 Python 函数“即时编译”（通过 XLA/HLO/LLO）成可执行字节码，让它跑得更快。另一方面，如果输入已经分片，或者你指定了 <code class="language-plaintext highlighter-rouge">in_sharding</code> / <code class="language-plaintext highlighter-rouge">out_sharding</code>，它也会让 XLA 把计算分配到多设备上，并在需要时自动加通信。举个例子，下面是一个用 <code class="language-plaintext highlighter-rouge">jax.jit</code> 写“分片矩阵乘”的方式：</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kn">import</span> <span class="n">jax</span>
+<span class="kn">import</span> <span class="n">jax.numpy</span> <span class="k">as</span> <span class="n">jnp</span>
+
+<span class="c1"># 运行在 TPU v5e 4x2 上：给硬件的两条物理轴起名。
+</span><span class="n">mesh</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">make_mesh</span><span class="p">(</span><span class="n">axis_shapes</span><span class="o">=</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">axis_names</span><span class="o">=</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+
+<span class="c1"># 告诉 JAX：后续操作都在这张 mesh 上跑，这样你只要写 PartitionSpec P 即可。
+</span><span class="n">jax</span><span class="p">.</span><span class="nf">set_mesh</span><span class="p">(</span><span class="n">mesh</span><span class="p">)</span>
+
+<span class="c1"># 创建权重矩阵 W 和输入激活 In，并按指定方式分片到设备上。
+</span><span class="n">In</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">zeros</span><span class="p">((</span><span class="mi">8</span><span class="p">,</span> <span class="mi">2048</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="p">.</span><span class="n">bfloat16</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">NamedSharding</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)))</span>
+<span class="n">W</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">zeros</span><span class="p">((</span><span class="mi">2048</span><span class="p">,</span> <span class="mi">8192</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="p">.</span><span class="n">bfloat16</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">NamedSharding</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">,</span> <span class="bp">None</span><span class="p">)))</span>
+
+<span class="k">def</span> <span class="nf">matmul_square</span><span class="p">(</span><span class="n">In</span><span class="p">,</span> <span class="n">W</span><span class="p">):</span>
+  <span class="k">return</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">einsum</span><span class="p">(</span><span class="sh">'</span><span class="s">bd,df-&gt;bf</span><span class="sh">'</span><span class="p">,</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">square</span><span class="p">(</span><span class="n">In</span><span class="p">),</span> <span class="n">W</span><span class="p">)</span>
+
+<span class="c1"># 显式编译这个分片 matmul。它会插入必要的通信（比如 matmul 后面的 AllReduce）。
+</span><span class="n">jit_matmul</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">jit</span><span class="p">(</span><span class="n">matmul_square</span><span class="p">,</span> <span class="n">out_shardings</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="bp">None</span><span class="p">)).</span><span class="nf">lower</span><span class="p">(</span><span class="n">In</span><span class="p">,</span> <span class="n">W</span><span class="p">).</span><span class="nf">compile</span><span class="p">()</span>
+
+<span class="n">out</span> <span class="o">=</span> <span class="nf">jit_matmul</span><span class="p">(</span><span class="n">In</span><span class="p">,</span> <span class="n">W</span><span class="p">)</span>
+</code></pre></div></div> <p>这段代码会自动按照给定的分片把计算铺到多设备上。<strong>但在硬件层面，它到底做了什么？</strong></p> <ol> <li>首先我们创建了分片好的 In 和 W。<d-footnote>注意我们这里怎么做的：这是创建“带指定分片”的数组的一种办法（在创建函数里传 `device`）。另一种是先用 `jnp.array(...)` 正常创建数组，然后再 `jax.device_put(..., jax.P('x', 'y'))`。还有一种是写一个“创建数组”的函数，然后 `jax.jit` 编译它，并在 `out_shardings` 里声明你想要的布局。</d-footnote>其中 W 沿缩并维度（contracting dimension）做 2 路分片，而 In 做了 4 路分片（同时沿缩并维度和输出维度）。这对应于 W[D<sub>Y</sub>, F] 与 In[B<sub>X</sub>, D<sub>Y</sub>] 的分片方式，也就是一种“模型并行 + 数据并行”的混合。</li> <li>如果在单设备上跑，<code class="language-plaintext highlighter-rouge">matmul_square</code> 只会把输入平方一下，然后做一次普通 matmul。但因为我们指定了 <code class="language-plaintext highlighter-rouge">out_shardings=P('X', None)</code>，输出会沿 batch 维分片、沿模型维复制；为了把不同 shard 的部分和加起来，就需要一次 AllReduce。</li> </ol> <p>沿用前面章节的记号，这大致等价于：</p> <ol> <li>Out[B<sub>X</sub>, F] { U<sub>Y</sub> } = In[B<sub>X</sub>, D<sub>Y</sub>] *<sub>D</sub> W[D<sub>Y</sub>, F]</li> <li>Out[B<sub>X</sub>, F] = <strong>AllReduce</strong>(Out[B<sub>X</sub>, F] { U<sub>Y</sub> })</li> </ol> <p><code class="language-plaintext highlighter-rouge">jax.jit</code> 会自动替你加上这一步！你甚至可以用 <code class="language-plaintext highlighter-rouge">jit_matmul.as_text()</code> 打印 HLO，看它到底生成了什么（这里做了大量省略）：</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c1"># 这个 fusion 就是分片输入与权重的实际 matmul
+</span><span class="o">%</span><span class="n">fusion</span> <span class="o">=</span> <span class="n">bf16</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span><span class="mi">8192</span><span class="p">]{</span><span class="mi">1</span><span class="p">,</span><span class="mi">0</span><span class="p">:</span><span class="nc">T</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span><span class="mi">128</span><span class="p">)(</span><span class="mi">2</span><span class="p">,</span><span class="mi">1</span><span class="p">)</span><span class="nc">S</span><span class="p">(</span><span class="mi">1</span><span class="p">)}</span> <span class="nf">fusion</span><span class="p">(</span><span class="n">bf16</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span><span class="mi">1024</span><span class="p">]{</span><span class="mi">1</span><span class="p">,</span><span class="mi">0</span><span class="p">:</span><span class="nc">T</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span><span class="mi">128</span><span class="p">)(</span><span class="mi">2</span><span class="p">,</span><span class="mi">1</span><span class="p">)}</span> <span class="o">%</span><span class="n">param</span><span class="p">,</span> <span class="n">bf16</span><span class="p">[</span><span class="mi">8192</span><span class="p">,</span><span class="mi">1024</span><span class="p">]{</span><span class="mi">1</span><span class="p">,</span><span class="mi">0</span><span class="p">:</span><span class="nc">T</span><span class="p">(</span><span class="mi">8</span><span class="p">,</span><span class="mi">128</span><span class="p">)(</span><span class="mi">2</span><span class="p">,</span><span class="mi">1</span><span class="p">)</span><span class="nc">S</span><span class="p">(</span><span class="mi">1</span><span class="p">)}</span> <span class="o">%</span><span class="n">copy</span><span class="o">-</span><span class="n">done</span><span class="p">)</span>
+
+<span class="c1"># 把各设备上的部分和做规约
+</span><span class="n">ROOT</span> <span class="o">%</span><span class="n">AllReduce</span> <span class="o">=</span> <span class="n">bf16</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span><span class="mi">8192</span><span class="p">]{</span><span class="mi">1</span><span class="p">,</span><span class="mi">0</span><span class="p">:</span><span class="nc">T</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span><span class="mi">128</span><span class="p">)(</span><span class="mi">2</span><span class="p">,</span><span class="mi">1</span><span class="p">)}</span> <span class="nc">AllReduce</span><span class="p">(</span><span class="n">bf16</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span><span class="mi">8192</span><span class="p">]{</span><span class="mi">1</span><span class="p">,</span><span class="mi">0</span><span class="p">:</span><span class="nc">T</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span><span class="mi">128</span><span class="p">)(</span><span class="mi">2</span><span class="p">,</span><span class="mi">1</span><span class="p">)</span><span class="nc">S</span><span class="p">(</span><span class="mi">1</span><span class="p">)}</span> <span class="o">%</span><span class="n">fusion</span><span class="p">)</span>
+</code></pre></div></div> <p>你能在上面同时看到 matmul（fusion）与 AllReduce。尤其注意形状：<code class="language-plaintext highlighter-rouge">bf16[2, 1024]</code> 是激活的“局部视图”。因为 <code class="language-plaintext highlighter-rouge">batch_size=8</code> 被分到 4 个设备上，同时 <code class="language-plaintext highlighter-rouge">d_model=2048</code> 也被拆成了 2 份。</p> <p><strong>这确实有点像魔法。</strong> 无论你的程序多复杂，<a href="https://openxla.org/shardy" rel="external nofollow noopener" target="_blank">Shardy</a> + <code class="language-plaintext highlighter-rouge">jit</code> 都会尽量为所有中间激活推导出合适的分片，并在必要时插入通信。当然，Shardy 也会翻车：你可能 profile 一眼就发现不对——某个巨大的 AllGather 占了 80% 的时间，但明明不需要。遇到这种情况，你可以用 <code class="language-plaintext highlighter-rouge">jax.lax.with_sharding_constraint</code> 给某些中间张量强行“定调”。比如下面这个例子（不一定是个好主意）展示了如何把两次 matmul 中间的激活强制沿 <code class="language-plaintext highlighter-rouge">y</code> 维分片：</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kn">import</span> <span class="n">jax</span>
+<span class="kn">import</span> <span class="n">jax.numpy</span> <span class="k">as</span> <span class="n">jnp</span>
+
+<span class="n">mesh</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">make_mesh</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+
+<span class="k">def</span> <span class="nf">matmul</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">Win</span><span class="p">,</span> <span class="n">Wout</span><span class="p">):</span>
+  <span class="n">hidden</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">einsum</span><span class="p">(</span><span class="sh">'</span><span class="s">bd,df-&gt;bf</span><span class="sh">'</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">Win</span><span class="p">)</span>
+  <span class="n">hidden</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="n">lax</span><span class="p">.</span><span class="nf">with_sharding_constraint</span><span class="p">(</span><span class="n">hidden</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+  <span class="k">return</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">einsum</span><span class="p">(</span><span class="sh">'</span><span class="s">bf,df-&gt;bd</span><span class="sh">'</span><span class="p">,</span> <span class="n">hidden</span><span class="p">,</span> <span class="n">Wout</span><span class="p">)</span>
+</code></pre></div></div> <p>在“自动分片”那套世界观里，你会花相当多的时间用 <code class="language-plaintext highlighter-rouge">jax.lax.with_sharding_constraint</code> 来调中间张量的布局。但这种“挠编译器痒痒”的编程体验公认很折磨：你可以给每个中间变量都标注一遍，还是不确定最终结果是否符合预期。那换个角度：如果让 JAX 自己来做分片传播、并让它能更严格地要求“你把话说清楚”呢？</p> <h3 id="explicit-sharding-mode">显式分片模式</h3> <p>显式分片（也叫“类型里带分片”，sharding in types）看起来和自动分片很像，但关键区别是：分片传播发生在 JAX 层，而不是 XLA 里！JAX 的每个算子都有一条 sharding 规则：给定输入的 sharding，推导输出应该怎么分片。你可以用 <code class="language-plaintext highlighter-rouge">jax.typeof</code> 在 trace 时看到推导结果：</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kn">import</span> <span class="n">jax</span>
+<span class="kn">import</span> <span class="n">jax.numpy</span> <span class="k">as</span> <span class="n">jnp</span>
+<span class="kn">import</span> <span class="n">jax.sharding</span> <span class="k">as</span> <span class="n">shd</span>
+<span class="kn">import</span> <span class="n">numpy</span> <span class="k">as</span> <span class="n">np</span>
+
+<span class="c1"># 运行在 TPU v5e 2x2 上：给硬件的两条物理轴起名。
+</span><span class="n">mesh</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">make_mesh</span><span class="p">(</span><span class="n">axis_shapes</span><span class="o">=</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">axis_names</span><span class="o">=</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">),</span>
+                                       <span class="n">axis_types</span><span class="o">=</span><span class="p">(</span><span class="n">shd</span><span class="p">.</span><span class="n">AxisType</span><span class="p">.</span><span class="n">Explicit</span><span class="p">,</span> <span class="n">shd</span><span class="p">.</span><span class="n">AxisType</span><span class="p">.</span><span class="n">Explicit</span><span class="p">))</span>
+
+<span class="c1"># 告诉 JAX：后续操作都在这张 mesh 上跑，这样你只要写 PartitionSpec P 即可。
+</span><span class="n">jax</span><span class="p">.</span><span class="nf">set_mesh</span><span class="p">(</span><span class="n">mesh</span><span class="p">)</span>
+
+<span class="n">x</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">device_put</span><span class="p">(</span><span class="n">np</span><span class="p">.</span><span class="nf">arange</span><span class="p">(</span><span class="mi">16</span><span class="p">).</span><span class="nf">reshape</span><span class="p">(</span><span class="mi">8</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+
+<span class="nd">@jax.jit</span>
+<span class="k">def</span> <span class="nf">f</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
+  <span class="nf">print</span><span class="p">(</span><span class="n">jax</span><span class="p">.</span><span class="nf">typeof</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>  <span class="c1"># bfloat16[8@X,2@Y]
+</span>  <span class="n">out</span> <span class="o">=</span> <span class="n">x</span> <span class="o">*</span> <span class="mi">2</span>
+  <span class="nf">print</span><span class="p">(</span><span class="n">jax</span><span class="p">.</span><span class="nf">typeof</span><span class="p">(</span><span class="n">out</span><span class="p">))</span>  <span class="c1"># bfloat16[8@X,2@Y]
+</span>  <span class="k">return</span> <span class="n">out</span>
+
+<span class="nf">f</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+</code></pre></div></div> <p>你可以看到：JAX 把输入 <code class="language-plaintext highlighter-rouge">x</code> 的 sharding 传播到了输出 <code class="language-plaintext highlighter-rouge">out</code> 上，而且我们可以用 <code class="language-plaintext highlighter-rouge">jax.typeof</code> 在 trace 时把它打印出来。对大多数算子来说，这些规则都很直观，因为“合理选择”基本只有一个（比如逐元素算子通常就沿用输入的分片）。但也有一些算子会出现歧义：输出到底该怎么分？这时 JAX 会在 trace 时直接抛错，让程序员显式提供 <code class="language-plaintext highlighter-rouge">out_sharding</code>（比如 <code class="language-plaintext highlighter-rouge">jnp.einsum</code>、<code class="language-plaintext highlighter-rouge">jnp.reshape</code> 等）。下面是一个会发生冲突的例子：</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c1"># 创建权重矩阵 W 和输入激活 In，并按指定方式分片到设备上。
+</span><span class="n">In</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">zeros</span><span class="p">((</span><span class="mi">8</span><span class="p">,</span> <span class="mi">2048</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="p">.</span><span class="n">bfloat16</span><span class="p">,</span> <span class="n">out_sharding</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+<span class="n">W</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">zeros</span><span class="p">((</span><span class="mi">2048</span><span class="p">,</span> <span class="mi">8192</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="p">.</span><span class="n">bfloat16</span><span class="p">,</span> <span class="n">out_sharding</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">,</span> <span class="bp">None</span><span class="p">))</span>
+
+<span class="nd">@jax.jit</span>
+<span class="k">def</span> <span class="nf">matmul_square</span><span class="p">(</span><span class="n">In</span><span class="p">,</span> <span class="n">W</span><span class="p">):</span>
+  <span class="nf">print</span><span class="p">(</span><span class="n">jax</span><span class="p">.</span><span class="nf">typeof</span><span class="p">(</span><span class="n">In</span><span class="p">))</span>  <span class="c1"># bfloat16[8@X, 2048@Y]
+</span>  <span class="nf">print</span><span class="p">(</span><span class="n">jax</span><span class="p">.</span><span class="nf">typeof</span><span class="p">(</span><span class="n">W</span><span class="p">))</span>  <span class="c1"># bfloat16[2048@Y, 8192]
+</span>  <span class="k">return</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">einsum</span><span class="p">(</span><span class="sh">'</span><span class="s">bd,df-&gt;bf</span><span class="sh">'</span><span class="p">,</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">square</span><span class="p">(</span><span class="n">In</span><span class="p">),</span> <span class="n">W</span><span class="p">)</span>
+
+<span class="nf">matmul_square</span><span class="p">(</span><span class="n">In</span><span class="p">,</span> <span class="n">W</span><span class="p">)</span>  <span class="c1"># 这里会报错
+</span></code></pre></div></div> <p>这段代码会报：<code class="language-plaintext highlighter-rouge">Contracting dimensions are sharded and it is ambiguous how the output should be sharded. Please specify the output sharding via the </code>out_sharding<code class="language-plaintext highlighter-rouge"> parameter. Got lhs_contracting_spec=('Y',) and rhs_contracting_spec=('Y',)</code></p> <p>这很棒，因为 einsum 的输出 sharding 的确是有歧义的。比如输出可以是：</p> <ul> <li>P(‘X’, ‘Y’)，会诱发一次 reduce-scatter；或者</li> <li>P(‘X’, None)，会诱发一次 all-reduce。</li> </ul> <p>和 Auto 模式不同，Explicit 模式一旦检测到“通信语义不明确”，就会直接报错让你来拍板。于是你可以这样写：</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nd">@jax.jit</span>
+<span class="k">def</span> <span class="nf">matmul_square</span><span class="p">(</span><span class="n">In</span><span class="p">,</span> <span class="n">W</span><span class="p">):</span>
+  <span class="k">return</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">einsum</span><span class="p">(</span><span class="sh">'</span><span class="s">bd,df-&gt;bf</span><span class="sh">'</span><span class="p">,</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">square</span><span class="p">(</span><span class="n">In</span><span class="p">),</span> <span class="n">W</span><span class="p">,</span> <span class="n">out_sharding</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+
+<span class="n">out</span> <span class="o">=</span> <span class="nf">matmul_square</span><span class="p">(</span><span class="n">In</span><span class="p">,</span> <span class="n">W</span><span class="p">)</span>
+<span class="nf">print</span><span class="p">(</span><span class="n">jax</span><span class="p">.</span><span class="nf">typeof</span><span class="p">(</span><span class="n">out</span><span class="p">))</span>  <span class="c1"># bfloat16[8@X,8192@Y]
+</span></code></pre></div></div> <p>Auto 模式与 Explicit 模式还可以通过 <code class="language-plaintext highlighter-rouge">jax.sharding.auto_axes</code> 与 <code class="language-plaintext highlighter-rouge">jax.sharding.explicit_axes</code> 组合使用。更详细的说明可以看这份很不错的文档：<a href="https://docs.jax.dev/en/latest/notebooks/explicit-sharding.html" rel="external nofollow noopener" target="_blank">explicit sharding</a>。</p> <h3 id="manual-sharding-mode-via-shard_map">手动分片模式：shard_map</h3> <p>如果说 Shardy 是“编译器你来开”的模式，那 JAX 的 <a href="https://jax.readthedocs.io/en/latest/jep/14273-shard-map.html" rel="external nofollow noopener" target="_blank">shard_map</a> 就是把方向盘完全交回你手里：你和 <code class="language-plaintext highlighter-rouge">jax.jit</code> 一样要指定输入如何分片，但随后所有通信都需要你显式写出来。<code class="language-plaintext highlighter-rouge">jax.jit</code> 给你的是跨设备的全局视角，而 <code class="language-plaintext highlighter-rouge">shard_map</code> 给你的是“每设备视角”的局部程序。</p> <p>看个例子。先别跑，试着想想这个函数到底做了什么：<d-footnote>如果你想在 Colab 里自己玩（用 CPU 模拟 mesh），可以用这个 cell：`import jax; jax.config.update('jax_num_cpu_devices', 8)`。</d-footnote></p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kn">import</span> <span class="n">jax</span>
+<span class="kn">import</span> <span class="n">jax.numpy</span> <span class="k">as</span> <span class="n">jnp</span>
+<span class="kn">import</span> <span class="n">jax.sharding</span> <span class="k">as</span> <span class="n">shd</span>
+
+<span class="n">mesh</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">make_mesh</span><span class="p">((</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">),</span> <span class="p">(</span><span class="sh">'</span><span class="s">x</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">y</span><span class="sh">'</span><span class="p">),</span> <span class="p">(</span><span class="n">shd</span><span class="p">.</span><span class="n">AxisType</span><span class="p">.</span><span class="n">Explicit</span><span class="p">,</span> <span class="n">shd</span><span class="p">.</span><span class="n">AxisType</span><span class="p">.</span><span class="n">Explicit</span><span class="p">))</span>
+<span class="n">jax</span><span class="p">.</span><span class="nf">set_mesh</span><span class="p">(</span><span class="n">mesh</span><span class="p">)</span>
+
+<span class="n">x</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">arange</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">512</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="p">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">out_sharding</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">((</span><span class="sh">'</span><span class="s">x</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">y</span><span class="sh">'</span><span class="p">)))</span>
+
+<span class="c1"># 这个函数每次只会在数组的 1/8 上运行。
+</span><span class="nd">@jax.shard_map</span><span class="p">(</span><span class="n">in_specs</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">((</span><span class="sh">'</span><span class="s">x</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">y</span><span class="sh">'</span><span class="p">)),</span> <span class="n">out_specs</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">())</span>
+<span class="k">def</span> <span class="nf">slice_and_average</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
+  <span class="k">assert</span> <span class="n">x</span><span class="p">.</span><span class="n">shape</span> <span class="o">==</span> <span class="p">(</span><span class="mi">512</span> <span class="o">//</span> <span class="mi">8</span><span class="p">,)</span>
+  <span class="k">return</span> <span class="n">jax</span><span class="p">.</span><span class="n">lax</span><span class="p">.</span><span class="nf">pmean</span><span class="p">(</span><span class="n">x</span><span class="p">[:</span><span class="mi">4</span><span class="p">],</span> <span class="n">axis_name</span><span class="o">=</span><span class="p">(</span><span class="sh">'</span><span class="s">x</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">y</span><span class="sh">'</span><span class="p">))</span>
+
+<span class="n">out</span> <span class="o">=</span> <span class="nf">slice_and_average</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+<span class="k">assert</span> <span class="n">out</span><span class="p">.</span><span class="n">shape</span> <span class="o">==</span> <span class="p">(</span><span class="mi">4</span><span class="p">,)</span>
+</code></pre></div></div> <p><strong>它做了什么？</strong> <code class="language-plaintext highlighter-rouge">slice_and_average</code> 在每颗 TPU 上都会运行一次，但每颗 TPU 只看到数组的 1/8。它会取这 1/8 里的前 4 个元素，然后把它们在整个 mesh 上做平均。也就是说，我们等价在做：<code class="language-plaintext highlighter-rouge">mean(x[:4], x[64:68], x[128:132], …)</code>。挺酷的，因为这在 JAX 里并不是很好表达的一类操作。</p> <p><strong>为什么不直接用 <code class="language-plaintext highlighter-rouge">jax.jit</code>？</strong> 如果用 <code class="language-plaintext highlighter-rouge">jax.jit</code>，<code class="language-plaintext highlighter-rouge">slice_and_average</code> 看到的是数组的全局视角（完整的 <code class="language-plaintext highlighter-rouge">[512,]</code>）。你得先切出一段“非均匀”的子切片，再做平均；XLA 还得自己理解你到底想要什么通信。它可能会加错通信，或者直接懵掉。在 <code class="language-plaintext highlighter-rouge">shard_map</code> 下，我们看到的是局部视图，只写我们需要的那一点点通信。</p> <p><strong>例子（collective matmul）：</strong> 再来一个更贴近真实系统的例子：假设我们要做模型并行，激活一开始是按模型维分片的，也就是 A[B<sub>X</sub>, D<sub>Y</sub>] * W[D, F<sub>Y</sub>] -&gt; Out[B<sub>X</sub>, F<sub>Y</sub>]。朴素做法是先把 A 做 AllGather，然后再做一次本地矩阵乘：</p> <ol> <li>A[B<sub>X</sub>, D] = <strong>AllGather</strong><sub>Y</sub>(A[B<sub>X</sub>, D<sub>Y</sub>])</li> <li>Out[B<sub>X</sub>, F<sub>Y</sub>] = A[B<sub>X</sub>, D] *<sub>D</sub> W[D, F<sub>Y</sub>]</li> </ol> <p>但这很糟，因为它没法把通信和计算重叠起来。而重叠通信与计算的典型方法叫 <strong>collective matmul</strong>，在 <a href="https://dl.acm.org/doi/pdf/10.1145/3567955.3567959" rel="external nofollow noopener" target="_blank">Wang 等人 2023</a> 里有介绍。算法大意是：</p> <ul> <li>对每个 Y shard：用 A 的本地块与 W 的本地块做一次 matmul，得到形状 <code class="language-plaintext highlighter-rouge">[B / X, F / Y]</code> 的部分结果；同时，循环地置换（permute）A，让下一块数据来到本地，再做一次 matmul，把结果累加起来。</li> </ul> <p>用 <code class="language-plaintext highlighter-rouge">jax.shard_map</code> 实现起来很直接：</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kn">import</span> <span class="n">functools</span>
+
+<span class="kn">import</span> <span class="n">jax</span>
+<span class="kn">import</span> <span class="n">jax.numpy</span> <span class="k">as</span> <span class="n">jnp</span>
+<span class="kn">import</span> <span class="n">jax.sharding</span> <span class="k">as</span> <span class="n">shd</span>
+<span class="kn">import</span> <span class="n">numpy</span> <span class="k">as</span> <span class="n">np</span>
+
+<span class="c1"># 这段代码假设跑在 TPU v5e-8 上。如果你拿不到这个环境，
+# 可以尝试设置：jax.config.update('jax_num_cpu_devices', 8)。
+#
+</span><span class="n">mesh</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">make_mesh</span><span class="p">(</span><span class="n">axis_shapes</span><span class="o">=</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">),</span> <span class="n">axis_names</span><span class="o">=</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">),</span>
+                                       <span class="n">axis_types</span><span class="o">=</span><span class="p">(</span><span class="n">shd</span><span class="p">.</span><span class="n">AxisType</span><span class="p">.</span><span class="n">Explicit</span><span class="p">,</span> <span class="n">shd</span><span class="p">.</span><span class="n">AxisType</span><span class="p">.</span><span class="n">Explicit</span><span class="p">))</span>
+<span class="n">jax</span><span class="p">.</span><span class="nf">set_mesh</span><span class="p">(</span><span class="n">mesh</span><span class="p">)</span>
+
+<span class="n">B</span><span class="p">,</span> <span class="n">D</span><span class="p">,</span> <span class="n">F</span> <span class="o">=</span> <span class="mi">1024</span><span class="p">,</span> <span class="mi">2048</span><span class="p">,</span> <span class="mi">8192</span>
+<span class="n">A</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">arange</span><span class="p">(</span><span class="n">np</span><span class="p">.</span><span class="nf">prod</span><span class="p">((</span><span class="n">B</span><span class="p">,</span> <span class="n">D</span><span class="p">))).</span><span class="nf">reshape</span><span class="p">((</span><span class="n">B</span><span class="p">,</span> <span class="n">D</span><span class="p">))</span>
+<span class="n">W</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">arange</span><span class="p">(</span><span class="n">np</span><span class="p">.</span><span class="nf">prod</span><span class="p">((</span><span class="n">D</span><span class="p">,</span> <span class="n">F</span><span class="p">))).</span><span class="nf">reshape</span><span class="p">((</span><span class="n">D</span><span class="p">,</span> <span class="n">F</span><span class="p">))</span>
+
+<span class="n">A</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">device_put</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+<span class="n">W</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">device_put</span><span class="p">(</span><span class="n">W</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="bp">None</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+
+<span class="nd">@functools.partial</span><span class="p">(</span><span class="n">jax</span><span class="p">.</span><span class="n">jit</span><span class="p">,</span> <span class="n">out_shardings</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+<span class="k">def</span> <span class="nf">matmul</span><span class="p">(</span><span class="n">lhs</span><span class="p">,</span> <span class="n">rhs</span><span class="p">):</span>
+  <span class="k">return</span> <span class="n">lhs</span> <span class="o">@</span> <span class="n">rhs</span>
+
+<span class="k">def</span> <span class="nf">collective_matmul_allgather_lhs_contracting</span><span class="p">(</span><span class="n">lhs</span><span class="p">,</span> <span class="n">rhs</span><span class="p">):</span>
+  <span class="c1"># lhs 是循环移动的那个 operand；rhs 是本地块
+</span>  <span class="n">axis_size</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="n">lax</span><span class="p">.</span><span class="nf">axis_size</span><span class="p">(</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)</span>  <span class="c1"># 这个例子里 axis_size = 4
+</span>  <span class="n">idx</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="n">lax</span><span class="p">.</span><span class="nf">axis_index</span><span class="p">(</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)</span>
+
+  <span class="n">chunk_size</span> <span class="o">=</span> <span class="n">lhs</span><span class="p">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+  <span class="k">assert</span> <span class="n">rhs</span><span class="p">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">%</span> <span class="n">chunk_size</span> <span class="o">==</span> <span class="mi">0</span>
+
+  <span class="k">def</span> <span class="nf">f</span><span class="p">(</span><span class="n">i</span><span class="p">,</span> <span class="n">carrys</span><span class="p">):</span>
+    <span class="n">accum</span><span class="p">,</span> <span class="n">lhs</span> <span class="o">=</span> <span class="n">carrys</span>
+    <span class="n">rhs_chunk</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="n">lax</span><span class="p">.</span><span class="nf">dynamic_slice_in_dim</span><span class="p">(</span><span class="n">rhs</span><span class="p">,</span> <span class="p">(</span><span class="n">idx</span> <span class="o">+</span> <span class="n">i</span><span class="p">)</span> <span class="o">%</span> <span class="n">axis_size</span> <span class="o">*</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">)</span>
+    <span class="c1"># 对一个 chunk 做 matmul
+</span>    <span class="n">update</span> <span class="o">=</span> <span class="n">lhs</span> <span class="o">@</span> <span class="n">rhs_chunk</span>
+    <span class="c1"># 循环左移（circular shift）
+</span>    <span class="n">lhs</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="n">lax</span><span class="p">.</span><span class="nf">ppermute</span><span class="p">(</span>
+        <span class="n">lhs</span><span class="p">,</span>
+        <span class="n">axis_name</span><span class="o">=</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">,</span>
+        <span class="n">perm</span><span class="o">=</span><span class="p">[(</span><span class="n">j</span><span class="p">,</span> <span class="p">(</span><span class="n">j</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">%</span> <span class="n">axis_size</span><span class="p">)</span> <span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nf">range</span><span class="p">(</span><span class="n">axis_size</span><span class="p">)]</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">accum</span> <span class="o">+</span> <span class="n">update</span><span class="p">,</span> <span class="n">lhs</span>
+
+  <span class="n">accum</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">zeros</span><span class="p">((</span><span class="n">lhs</span><span class="p">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">rhs</span><span class="p">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">lhs</span><span class="p">.</span><span class="n">dtype</span><span class="p">)</span>
+  <span class="n">accum</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="n">lax</span><span class="p">.</span><span class="nf">pvary</span><span class="p">(</span><span class="n">accum</span><span class="p">,</span> <span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+  <span class="n">accum</span><span class="p">,</span> <span class="n">lhs</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="n">lax</span><span class="p">.</span><span class="nf">fori_loop</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">axis_size</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="n">f</span><span class="p">,</span> <span class="p">(</span><span class="n">accum</span><span class="p">,</span> <span class="n">lhs</span><span class="p">),</span> <span class="n">unroll</span><span class="o">=</span><span class="bp">True</span><span class="p">)</span>
+
+  <span class="c1"># 最后一个 chunk：在最终 permute 之后再算，保证 lhs 回到初始状态
+</span>  <span class="n">i</span> <span class="o">=</span> <span class="n">axis_size</span> <span class="o">-</span> <span class="mi">1</span>
+  <span class="n">rhs_chunk</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="n">lax</span><span class="p">.</span><span class="nf">dynamic_slice_in_dim</span><span class="p">(</span><span class="n">rhs</span><span class="p">,</span> <span class="p">(</span><span class="n">idx</span> <span class="o">+</span> <span class="n">i</span><span class="p">)</span> <span class="o">%</span> <span class="n">axis_size</span> <span class="o">*</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">)</span>
+  <span class="n">update</span> <span class="o">=</span> <span class="n">lhs</span> <span class="o">@</span> <span class="n">rhs_chunk</span>
+  <span class="k">return</span> <span class="n">accum</span> <span class="o">+</span> <span class="n">update</span>
+
+<span class="n">jit_sharded_f</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">jit</span><span class="p">(</span><span class="n">jax</span><span class="p">.</span><span class="nf">shard_map</span><span class="p">(</span>
+  <span class="n">collective_matmul_allgather_lhs_contracting</span><span class="p">,</span>
+  <span class="n">in_specs</span><span class="o">=</span><span class="p">(</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">),</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="bp">None</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)),</span> <span class="n">out_specs</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span> <span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)))</span>
+
+<span class="n">shmapped_out</span> <span class="o">=</span> <span class="nf">jit_sharded_f</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">W</span><span class="p">)</span>
+<span class="n">expected_out</span> <span class="o">=</span> <span class="nf">matmul</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">W</span><span class="p">)</span>
+
+<span class="n">np</span><span class="p">.</span><span class="n">testing</span><span class="p">.</span><span class="nf">assert_array_equal</span><span class="p">(</span><span class="n">shmapped_out</span><span class="p">,</span> <span class="n">expected_out</span><span class="p">)</span>
+</code></pre></div></div> <p>挺漂亮对吧？我们甚至可以 bench 一下，会发现它真的快了很多！这是默认的 <code class="language-plaintext highlighter-rouge">jax.jit</code> matmul profile：它要 311us，并且一开始有个很大的阻塞式 AllGather：(<a href="https://imgur.com/a/e9I6SrM" rel="external nofollow noopener" target="_blank">链接</a>)</p> <figure> <picture> <source class="responsive-img-srcset" srcset="/scaling-book/assets/img/not-overlapped-480.webp 480w,/scaling-book/assets/img/not-overlapped-800.webp 800w,/scaling-book/assets/img/not-overlapped-1400.webp 1400w," type="image/webp" sizes="95vw"></source> <img src="/scaling-book/assets/img/not-overlapped.png" class="img-fluid" width="100%" height="auto" loading="lazy" onerror="this.onerror=null; $('.responsive-img-srcset').remove();"> </picture> </figure> <p>而上面这个实现是 244us（<a href="https://imgur.com/a/21iy0Sv" rel="external nofollow noopener" target="_blank">链接</a>）。你会发现 profile 里几乎看不到 AllGather 了：全是有用工作！FLOPs 利用率也更高。</p> <figure> <picture> <source class="responsive-img-srcset" srcset="/scaling-book/assets/img/overlapped-480.webp 480w,/scaling-book/assets/img/overlapped-800.webp 800w,/scaling-book/assets/img/overlapped-1400.webp 1400w," type="image/webp" sizes="95vw"></source> <img src="/scaling-book/assets/img/overlapped.png" class="img-fluid" width="100%" height="auto" loading="lazy" onerror="this.onerror=null; $('.responsive-img-srcset').remove();"> </picture> </figure> <p>顺带一提：如果缩并维度完全不分片，matmul 时间大约是 <a href="https://imgur.com/a/i3gNKfq" rel="external nofollow noopener" target="_blank">224us</a>。也就是说，我们已经非常接近“不分片基线”了。这就是你在实际项目里可能会做的一类性能工程：为了把 TPU 利用率拉满，手工把通信和计算重叠起来。更多 <code class="language-plaintext highlighter-rouge">shard_map</code> 的例子也可以看这篇：<a href="https://jax.readthedocs.io/en/latest/notebooks/shard_map.html#example-1-all-gather-on-one-side" rel="external nofollow noopener" target="_blank">shard_map notebook</a>。</p> <p>下面给几道很实用的练习题，你可以尝试用 <code class="language-plaintext highlighter-rouge">jax.jit</code> 或 <code class="language-plaintext highlighter-rouge">shard_map</code> 把它们实现出来！</p> <h2 id="worked-problems">练习题</h2> <p>下面是一些和 JAX 并行相关的“杂题”。之后我可能会再补几道。做这些题你需要在 Colab 上有一些 TPU（比如可以用公共的 TPUv2-8）。从这里开始，我们假设你有 N 个设备可用。</p> <p><strong>题目 1：</strong> 令 <strong>A</strong> 是一个激活数组，形状为 float32[S<sub>X</sub>, D<sub>Y</sub>]，并且 <code class="language-plaintext highlighter-rouge">X * Y = N</code>。请做：</p> <ol> <li> <p>用 JAX 写一个函数，计算每个 <code class="language-plaintext highlighter-rouge">(X, Y)</code> shard 内部的平均值：返回一个 <code class="language-plaintext highlighter-rouge">[X, Y]</code> 的数组，其中 <code class="language-plaintext highlighter-rouge">arr[i, j]</code> 是 shard <code class="language-plaintext highlighter-rouge">(i, j)</code> 的平均。分别用 <code class="language-plaintext highlighter-rouge">jax.jit</code> 和 <code class="language-plaintext highlighter-rouge">shard_map</code> 做一次，并 profile 看各自耗时。有没有出现通信？<em>提示：理论上不该有，但 XLA 有时会自己加。</em></p> </li> <li> <p>用 JAX 写一个函数，在每个 shard X 内计算 <code class="language-plaintext highlighter-rouge">roll(x, shift, axis=0) - x</code>（shift 自己任选）。我没那么狠，不要求你用 <code class="language-plaintext highlighter-rouge">jax.jit</code> 写这个；直接用 <code class="language-plaintext highlighter-rouge">shard_map</code> 即可。</p> </li> </ol> <details><summary>点此查看答案</summary> <p><strong>第 1 问：</strong> 下面是一个参考解。注意 <code class="language-plaintext highlighter-rouge">jax.jit</code> 的实现里需要做不少 reshape。</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kn">import</span> <span class="n">numpy</span> <span class="k">as</span> <span class="n">np</span>
+
+<span class="kn">import</span> <span class="n">jax</span>
+<span class="kn">import</span> <span class="n">jax.numpy</span> <span class="k">as</span> <span class="n">jnp</span>
+
+<span class="n">mesh</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">make_mesh</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+
+<span class="n">average_shmap</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">shard_map</span><span class="p">(</span>
+    <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">x</span><span class="p">.</span><span class="nf">mean</span><span class="p">(</span><span class="n">keepdims</span><span class="o">=</span><span class="bp">True</span><span class="p">),</span>
+    <span class="n">mesh</span><span class="o">=</span><span class="n">mesh</span><span class="p">,</span>
+    <span class="n">in_specs</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">),</span> <span class="n">out_specs</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)</span>
+<span class="p">)</span>
+
+<span class="k">def</span> <span class="nf">average</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
+  <span class="n">X</span><span class="p">,</span> <span class="n">Y</span> <span class="o">=</span> <span class="n">mesh</span><span class="p">.</span><span class="n">axis_sizes</span>
+  <span class="k">return</span> <span class="n">x</span><span class="p">.</span><span class="nf">reshape</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">x</span><span class="p">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="n">X</span><span class="p">,</span> <span class="n">Y</span><span class="p">,</span> <span class="n">x</span><span class="p">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">//</span> <span class="n">Y</span><span class="p">).</span><span class="nf">mean</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">))</span>
+
+<span class="n">average_jit</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">jit</span><span class="p">(</span><span class="n">average</span><span class="p">,</span> <span class="n">out_shardings</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">NamedSharding</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)))</span>
+
+<span class="n">x</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">arange</span><span class="p">(</span><span class="mi">8</span> <span class="o">*</span> <span class="mi">64</span> <span class="o">*</span> <span class="mi">8</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="p">.</span><span class="n">int32</span><span class="p">).</span><span class="nf">reshape</span><span class="p">(</span><span class="mi">8</span> <span class="o">*</span> <span class="mi">64</span><span class="p">,</span> <span class="mi">8</span><span class="p">)</span>
+<span class="n">x</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">device_put</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">NamedSharding</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)))</span>
+
+<span class="n">y1</span> <span class="o">=</span> <span class="nf">average_shmap</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+<span class="n">y2</span> <span class="o">=</span> <span class="nf">average_jit</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+
+<span class="n">np</span><span class="p">.</span><span class="n">testing</span><span class="p">.</span><span class="nf">assert_array_equal</span><span class="p">(</span><span class="n">y1</span><span class="p">,</span> <span class="n">y2</span><span class="p">)</span>
+</code></pre></div></div> <p><strong>第 2 问：</strong> 下面是一个类似的参考解。</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kn">import</span> <span class="n">numpy</span> <span class="k">as</span> <span class="n">np</span>
+
+<span class="kn">import</span> <span class="n">jax</span>
+<span class="kn">import</span> <span class="n">jax.numpy</span> <span class="k">as</span> <span class="n">jnp</span>
+
+<span class="kn">import</span> <span class="n">functools</span>
+
+<span class="n">P</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="n">sharding</span><span class="p">.</span><span class="n">PartitionSpec</span>
+
+<span class="n">mesh</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">make_mesh</span><span class="p">((</span><span class="mi">4</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">))</span>
+
+<span class="k">def</span> <span class="nf">shift_shmap</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">shift</span><span class="p">:</span> <span class="nb">int</span><span class="p">):</span>
+  <span class="n">shmapped</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">shard_map</span><span class="p">(</span>
+      <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">roll</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">shift</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">),</span>
+      <span class="n">mesh</span><span class="o">=</span><span class="n">mesh</span><span class="p">,</span>
+      <span class="n">in_specs</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">),</span> <span class="n">out_specs</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)</span>
+  <span class="p">)</span>
+  <span class="k">return</span> <span class="nf">shmapped</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+
+<span class="nd">@functools.partial</span><span class="p">(</span><span class="n">jax</span><span class="p">.</span><span class="n">jit</span><span class="p">,</span> <span class="n">static_argnames</span><span class="o">=</span><span class="p">[</span><span class="sh">'</span><span class="s">shift</span><span class="sh">'</span><span class="p">],</span> <span class="n">out_shardings</span><span class="o">=</span><span class="n">jax</span><span class="p">.</span><span class="nc">NamedSharding</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)))</span>
+<span class="k">def</span> <span class="nf">shift_jit</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">shift</span><span class="p">:</span> <span class="nb">int</span><span class="p">):</span>
+  <span class="n">X</span><span class="p">,</span> <span class="n">Y</span> <span class="o">=</span> <span class="n">mesh</span><span class="p">.</span><span class="n">axis_sizes</span>
+  <span class="n">reshaped</span> <span class="o">=</span> <span class="n">x</span><span class="p">.</span><span class="nf">reshape</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">x</span><span class="p">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="n">X</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+  <span class="k">return</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">roll</span><span class="p">(</span><span class="n">reshaped</span><span class="p">,</span> <span class="n">shift</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">).</span><span class="nf">reshape</span><span class="p">(</span><span class="n">x</span><span class="p">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">x</span><span class="p">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+
+<span class="n">x</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">arange</span><span class="p">(</span><span class="mi">8</span> <span class="o">*</span> <span class="mi">64</span> <span class="o">*</span> <span class="mi">8</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">jnp</span><span class="p">.</span><span class="n">int32</span><span class="p">).</span><span class="nf">reshape</span><span class="p">(</span><span class="mi">8</span> <span class="o">*</span> <span class="mi">64</span><span class="p">,</span> <span class="mi">8</span><span class="p">)</span>
+<span class="n">x</span> <span class="o">=</span> <span class="n">jax</span><span class="p">.</span><span class="nf">device_put</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">NamedSharding</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">jax</span><span class="p">.</span><span class="nc">P</span><span class="p">(</span><span class="sh">'</span><span class="s">X</span><span class="sh">'</span><span class="p">,</span><span class="sh">'</span><span class="s">Y</span><span class="sh">'</span><span class="p">)))</span>
+
+<span class="n">y1</span> <span class="o">=</span> <span class="nf">shift_shmap</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="mi">5</span><span class="p">)</span>
+<span class="n">y2</span> <span class="o">=</span> <span class="nf">shift_jit</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="mi">5</span><span class="p">)</span>
+
+<span class="n">np</span><span class="p">.</span><span class="n">testing</span><span class="p">.</span><span class="nf">assert_array_equal</span><span class="p">(</span><span class="n">y1</span><span class="p">,</span> <span class="n">y2</span><span class="p">)</span>
+</code></pre></div></div> </details> <p><strong>题目 2：</strong> 下面我们来一起做一个简化版的 Mixture-of-Experts（MoE）。令 <strong>W</strong>: float32[E<sub>X</sub>, D, F] 是一组 E 个“专家矩阵”。令 <strong>A</strong>: float32[S<sub>X</sub>, D] 是激活；令 <strong>B</strong>: int32[S<sub>X</sub>] 是路由分配，其中 B[i] 是 <code class="language-plaintext highlighter-rouge">[0, E)</code> 的整数，表示第 i 个 token 应该走哪个专家。我们希望写一个函数：<code class="language-plaintext highlighter-rouge">Out[i] = W[B[i]] @ A[i]</code>。</p> <ol> <li> <p>先忽略分片：把所有张量设到单卡能装下，实现一个本地版本。<em>注意不要 materialize 出形状 <code class="language-plaintext highlighter-rouge">[S, D, F]</code> 的大数组！提示：可以把 token 按专家分组，写到一个形状 <code class="language-plaintext highlighter-rouge">[E, S, D]</code> 的新 buffer 里，并注意 mask（为什么第二维需要是 S？）。</em></p> </li> <li> <p>直接对 (1) 用 <code class="language-plaintext highlighter-rouge">jax.jit</code> 编译会发生一些事情。profile 一下：它决定加了什么通信？跑了多久？</p> </li> <li> <p>你会发现一个问题：它很可能会把所有激活 <strong>A</strong> 先 gather 到本地，也就是 AllGather<sub>X</sub>([S<sub>X</sub>, D])。这不仅通信开销大，而且如果本地装不下完整激活，内存上也顶不住。请用 <code class="language-plaintext highlighter-rouge">shard_map</code> + 显式通信来实现：</p> <ol> <li> <p>第一版可以先用 <code class="language-plaintext highlighter-rouge">jax.lax.all_gather</code>，然后像 (1) 那样 reorder。</p> </li> <li> <p>第二版尽量避免 materialize 任何 <code class="language-plaintext highlighter-rouge">[E, S, D]</code> 的数组：尝试在 <code class="language-plaintext highlighter-rouge">jax.lax.while_loop</code> 里配合 <code class="language-plaintext highlighter-rouge">jax.lax.all_to_all</code> 做“ragged”计算。这样你可以避免把 padding 算一遍，也避免把完整激活攒出来。相比第一版能快多少？</p> </li> </ol> </li> <li> <p>真实 MoE 通常会把一个 token 路由到多个（k）专家，然后对结果做平均。把上面改成这种情况：令 <strong>B</strong>: int32[S, k]。</p> </li> </ol> <details><summary>点此查看（部分）答案</summary> <p><strong>第 1/2 问：</strong> 做法很多。下面给一个“按专家循环 + mask”的简单方案：</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="k">def</span> <span class="nf">moe_local</span><span class="p">(</span><span class="n">W</span><span class="p">:</span> <span class="n">jnp</span><span class="p">.</span><span class="n">ndarray</span><span class="p">,</span> <span class="n">A</span><span class="p">:</span> <span class="n">jnp</span><span class="p">.</span><span class="n">ndarray</span><span class="p">,</span> <span class="n">B</span><span class="p">:</span> <span class="n">jnp</span><span class="p">.</span><span class="n">ndarray</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">jnp</span><span class="p">.</span><span class="n">ndarray</span><span class="p">:</span>
+    <span class="n">S</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">A</span><span class="p">.</span><span class="n">shape</span>
+    <span class="n">E</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">F</span> <span class="o">=</span> <span class="n">W</span><span class="p">.</span><span class="n">shape</span>
+
+    <span class="k">def</span> <span class="nf">expert_forward</span><span class="p">(</span><span class="n">carry</span><span class="p">,</span> <span class="n">e</span><span class="p">):</span>
+        <span class="n">output</span> <span class="o">=</span> <span class="n">carry</span>  <span class="c1"># [S, F]
+</span>        <span class="n">mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">B</span> <span class="o">==</span> <span class="n">e</span><span class="p">)[:,</span> <span class="bp">None</span><span class="p">]</span>  <span class="c1"># [S, 1]
+</span>        <span class="n">expert_result</span> <span class="o">=</span> <span class="n">A</span> <span class="o">@</span> <span class="n">W</span><span class="p">[</span><span class="n">e</span><span class="p">]</span>  <span class="c1"># [S, F] - this expert's transform of ALL tokens
+</span>        <span class="n">output</span> <span class="o">=</span> <span class="n">output</span> <span class="o">+</span> <span class="n">expert_result</span> <span class="o">*</span> <span class="n">mask</span>  <span class="c1"># Only keep results for assigned tokens
+</span>        <span class="k">return</span> <span class="n">output</span><span class="p">,</span> <span class="bp">None</span>
+
+    <span class="n">output</span> <span class="o">=</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">zeros</span><span class="p">((</span><span class="n">S</span><span class="p">,</span> <span class="n">F</span><span class="p">))</span>
+    <span class="n">output</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">lax</span><span class="p">.</span><span class="nf">scan</span><span class="p">(</span><span class="n">expert_forward</span><span class="p">,</span> <span class="n">output</span><span class="p">,</span> <span class="n">jnp</span><span class="p">.</span><span class="nf">arange</span><span class="p">(</span><span class="n">E</span><span class="p">))</span>
+
+    <span class="k">return</span> <span class="n">output</span>
+</code></pre></div></div> <p>你也可以用 <code class="language-plaintext highlighter-rouge">jax.lax.ragged_dot</code>，它会做类似的事情，但通常更高效。</p> <p><strong>第 3 问：</strong> 这里只给一个伪代码级的思路（如果你有更干净的实现，欢迎补充）：</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="n">chunk_size</span> <span class="o">=</span> <span class="mi">128</span>
+<span class="k">def</span> <span class="nf">matmul</span><span class="p">(</span><span class="n">W</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">B</span><span class="p">):</span>
+  <span class="n">i</span> <span class="o">=</span> <span class="mi">0</span>
+  <span class="n">x</span> <span class="o">=</span> <span class="c1"># sort x according to assignments
+</span>  <span class="nf">while </span><span class="p">(</span><span class="n">chunk</span> <span class="p">:</span><span class="o">=</span> <span class="n">x</span><span class="p">[</span><span class="n">i</span><span class="p">:</span><span class="n">i</span><span class="o">+</span><span class="n">chunk_size</span><span class="p">].</span><span class="nf">any</span><span class="p">()):</span>
+     <span class="n">chunk</span> <span class="o">=</span> <span class="nf">all_to_all</span><span class="p">(</span><span class="n">chunk</span><span class="p">)</span>
+     <span class="n">out</span> <span class="o">=</span> <span class="nf">matmul_local</span><span class="p">(</span><span class="n">W</span><span class="p">,</span> <span class="n">chunk</span><span class="p">)</span>
+  <span class="k">return</span> <span class="nf">concat</span><span class="p">(</span><span class="n">out</span><span class="p">)</span>
+</code></pre></div></div> <p>核心思路是：对数组分块（chunk），先按路由把它们 sort/pack，再做 all_to_all，然后做本地 FLOPs。</p> </details> <p><strong>题目 3：</strong> 上面的 collective matmul 其实和真实 LLM 很相关。我们把例子改到“完整 Transformer 栈”的方向：</p> <ol> <li> <p>先实现一个 AllReduce 的 collective matmul：A[B<sub>X</sub>, D<sub>Y</sub>] *<sub>D</sub> W[D<sub>Y</sub>, F] -&gt; Out[B<sub>X</sub>, F]。注意输出并没有被复制。朴素算法上面已经讲过：本地 matmul + AllReduce。请尝试实现一个“通信与计算重叠”的 collective 版本。<em>提示：可以沿输出维做 tile，并用 <code class="language-plaintext highlighter-rouge">jax.lax.psum</code>（也就是 AllReduce）。</em> <em>备注：受 XLA 的实现方式影响，它可能不会比基线更快。</em></p> </li> <li> <p>上面那个 AllReduce 版本的对偶（complement）是 ReduceScatter collective matmul：Tmp[B<sub>X</sub>, F<sub>Y</sub>] *<sub>F</sub> W2[F<sub>Y</sub>, D] -&gt; Out[B<sub>X</sub>, D<sub>Y</sub>]。它出现在 Transformer 的 down-projection 矩阵里。请用 JAX 实现一个通信与计算重叠的版本，并注意只传输你必须传的最小数据量。<em>提示：可以在累加结果时 permute。</em></p> </li> <li> <p>把这两个拼起来，实现一个端到端的 Transformer block：In[B<sub>X</sub>, D<sub>Y</sub>] *<sub>D</sub> W<sub>in</sub>[D, F<sub>Y</sub>] *<sub>F</sub> W<sub>out</sub>[F<sub>Y</sub>, D] -&gt; Out[B<sub>X</sub>, D<sub>Y</sub>]，并让通信与计算重叠。<d-footnote>同前：因为这里省略了非线性，你不能先算 $W_{in} \cdot W_{out}$。</d-footnote> 它比 <code class="language-plaintext highlighter-rouge">jax.jit</code> 的实现快多少？</p> </li> </ol> <p><strong>题目 4：</strong> 上面这些 collective matmul 都是单向的：只朝一个方向 permute。请把 AllReduce collective matmul 和 ReduceScatter collective matmul 都改成双向通信。能快多少？</p> <h3 id="第-10-部分到此为止如果想看最后的总结与延伸阅读点这里">第 10 部分到此为止。如果想看最后的总结与延伸阅读，点<a href="../conclusion">这里</a>。</h3> </d-article> <d-appendix> <d-footnote-list></d-footnote-list> <d-citation-list></d-citation-list> <div class="base-grid appendix-entry"> <h3 style="grid-column: 0;">Miscellaneous</h3> <p class="author-footnote" style="grid-column: text;"><sup>*</sup>Work done at Google DeepMind, now at MatX.</p> </div> <div class="base-grid appendix-entry"> <h3 style="grid-column: 0;">Citation</h3> <p class="author-footnote">For attribution in academic contexts, please cite this work as:</p> <div class="author-footnote"> <div class="language-bibtex highlighter-rouge"><div class="highlight"><pre class="highlight"><code>    <span class="c">Austin et al., "How to Scale Your Model", Google DeepMind, online, 2025.</span>
+</code></pre></div></div> </div> <p class="author-footnote">or as a BibTeX entry:</p> <div class="author-footnote"> <div class="language-bibtex highlighter-rouge"><div class="highlight"><pre class="highlight"><code>    <span class="nc">@article</span><span class="p">{</span><span class="nl">scaling-book</span><span class="p">,</span>
+      <span class="na">title</span> <span class="p">=</span> <span class="s">{How to Scale Your Model}</span><span class="p">,</span>
+      <span class="na">author</span> <span class="p">=</span> <span class="s">{Austin, Jacob and Douglas, Sholto and Frostig, Roy and Levskaya, Anselm and Chen, Charlie and Vikram, Sharad
+      and Lebron, Federico and Choy, Peter and Ramasesh, Vinay and Webson, Albert and Pope, Reiner}</span><span class="p">,</span>
+      <span class="na">publisher</span> <span class="p">=</span> <span class="s">{Google DeepMind}</span><span class="p">,</span>
+      <span class="na">howpublished</span> <span class="p">=</span> <span class="s">{Online}</span><span class="p">,</span>
+      <span class="na">note</span> <span class="p">=</span> <span class="s">{Retrieved from https://jax-ml.github.io/scaling-book/}</span><span class="p">,</span>
+      <span class="na">year</span> <span class="p">=</span> <span class="s">{2025}</span>
+    <span class="p">}</span>
+</code></pre></div></div> </div> </div> </d-appendix> <d-bibliography src="/scaling-book/assets/bibliography/"></d-bibliography> <div id="giscus_thread" style="max-width: 930px; margin: 0 auto;"> <script>
+      let giscusTheme = determineComputedTheme();
+      let giscusAttributes = {
+        src: 'https://giscus.app/client.js',
+        'data-repo': 'jax-ml/scaling-book',
+        'data-repo-id': '',
+        'data-category': 'General',
+        'data-category-id': '',
+        'data-mapping': 'title',
+        'data-strict': '1',
+        'data-reactions-enabled': '1',
+        'data-emit-metadata': '0',
+        'data-input-position': 'bottom',
+        'data-theme': giscusTheme,
+        'data-loading': '1',
+        'data-lang': 'en',
+        crossorigin: 'anonymous',
+        async: '',
+      };
+
+      let giscusScript = document.createElement('script');
+      Object.entries(giscusAttributes).forEach(([key, value]) => giscusScript.setAttribute(key, value));
+      document.getElementById('giscus_thread').appendChild(giscusScript);
+    </script> <noscript>Please enable JavaScript to view the <a href="http://giscus.app/?ref_noscript" rel="external nofollow noopener" target="_blank">comments powered by giscus.</a> </noscript> </div> </div> <footer class="sticky-bottom mt-5" role="contentinfo"> <div class="container"> © Copyright 2026 . Powered by <a href="https://jekyllrb.com/" target="_blank" rel="external nofollow noopener">Jekyll</a> with <a href="https://github.com/alshedivat/al-folio" rel="external nofollow noopener" target="_blank">al-folio</a> theme. Hosted by <a href="https://pages.github.com/" target="_blank" rel="external nofollow noopener">GitHub Pages</a>. </div> </footer> <script src="https://cdn.jsdelivr.net/npm/jquery@3.6.0/dist/jquery.min.js" integrity="sha256-/xUj+3OJU5yExlq6GSYGSHk7tPXikynS7ogEvDej/m4=" crossorigin="anonymous"></script> <script src="/scaling-book/assets/js/bootstrap.bundle.min.js"></script> <script src="https://cdn.jsdelivr.net/npm/mdbootstrap@4.20.0/js/mdb.min.js" integrity="sha256-NdbiivsvWt7VYCt6hYNT3h/th9vSTL4EDWeGs5SN3DA=" crossorigin="anonymous"></script> <script defer src="https://cdn.jsdelivr.net/npm/medium-zoom@1.1.0/dist/medium-zoom.min.js" integrity="sha256-ZgMyDAIYDYGxbcpJcfUnYwNevG/xi9OHKaR/8GK+jWc=" crossorigin="anonymous"></script> <script defer src="/scaling-book/assets/js/zoom.js?85ddb88934d28b74e78031fd54cf8308"></script> <script src="/scaling-book/assets/js/no_defer.js?2781658a0a2b13ed609542042a859126"></script> <script defer src="/scaling-book/assets/js/common.js?e0514a05c5c95ac1a93a8dfd5249b92e"></script> <script defer src="/scaling-book/assets/js/copy_code.js?12775fdf7f95e901d7119054556e495f" type="text/javascript"></script> <script defer src="/scaling-book/assets/js/jupyter_new_tab.js?d9f17b6adc2311cbabd747f4538bb15f"></script> <script defer type="text/javascript" id="MathJax-script" src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js" integrity="sha256-MASABpB4tYktI2Oitl4t+78w/lyA+D7b/s9GEP0JOGI=" crossorigin="anonymous"></script> <script src="/scaling-book/assets/js/mathjax-setup.js?70d799092f862ad98c7876aa47712e20"></script> <script defer src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6" crossorigin="anonymous"></script> <script defer src="/scaling-book/assets/js/progress-bar.js?2f30e0e6801ea8f5036fa66e1ab0a71a" type="text/javascript"></script> <script src="/scaling-book/assets/js/vanilla-back-to-top.min.js?f40d453793ff4f64e238e420181a1d17"></script> <script>
+    addBackToTop();
+  </script> </body> </html>

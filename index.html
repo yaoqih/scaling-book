@@ -1,0 +1,210 @@
+<!DOCTYPE html> <html> <head> <meta http-equiv="Content-Type" content="text/html; charset=UTF-8"> <meta charset="utf-8"> <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no"> <meta http-equiv="X-UA-Compatible" content="IE=edge"> <title> How To Scale Your Model </title> <meta name="author" content=" "> <meta name="description" content="训练大语言模型常常像在炼丹，但理解并优化性能其实并不玄学。本书希望把「把语言模型扩展到大规模」这门系统工程讲清楚：TPU（以及 GPU）如何工作、它们彼此怎样通信，LLM 在真实硬件上如何运行，以及在训练与推理时该如何做并行化，让模型在大规模下依然跑得高效。如果你也曾好奇“训练这个 LLM 要花多少钱”“我自己部署它需要多少显存/内存”“AllGather 到底是什么”，希望这本书能帮到你。"> <meta name="keywords" content="scaling, jax, llms, transformers, tpus, google, deepmind, parallelism, pallas"> <link rel="stylesheet" href="/scaling-book/assets/css/bootstrap.min.css?a4b3f509e79c54a512b890d73235ef04"> <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/mdbootstrap@4.20.0/css/mdb.min.css" integrity="sha256-jpjYvU3G3N6nrrBwXJoVEYI/0zw8htfFnhT9ljN3JJw=" crossorigin="anonymous"> <link defer rel="stylesheet" href="/scaling-book/assets/css/academicons.min.css?f0b7046b84e425c55f3463ac249818f5"> <link defer rel="stylesheet" href="/scaling-book/assets/css/scholar-icons.css?62b2ac103a88034e6882a5be5f3e2772"> <link defer rel="stylesheet" type="text/css" href="https://fonts.googleapis.com/css?family=Roboto:300,400,500,700|Roboto+Slab:100,300,400,500,700|Material+Icons&amp;display=swap"> <link defer rel="stylesheet" href="/scaling-book/assets/css/jekyll-pygments-themes-vs.css?4ee1a2facd1a8a76347f4bd43a740500" media="" id="highlight_theme_light"> <link rel="shortcut icon" href="/scaling-book/assets/img/favicon.ico?fddbd8c2ec231ba2060e67c85de32a55"> <link rel="stylesheet" href="/scaling-book/assets/css/main.css?d41d8cd98f00b204e9800998ecf8427e"> <link rel="canonical" href="https://jax-ml.github.io/scaling-book/"> <script src="/scaling-book/assets/js/theme.js?9a0c749ec5240d9cda97bc72359a72c0"></script> <link defer rel="stylesheet" href="/scaling-book/assets/css/jekyll-pygments-themes-native.css?5847e5ed4a4568527aa6cfab446049ca" media="none" id="highlight_theme_dark"> <script>
+    initTheme();
+  </script> <script src="/scaling-book/assets/js/distillpub/template.v2.js"></script> <script src="/scaling-book/assets/js/distillpub/transforms.v2.js"></script> <style type="text/css">{{page._styles}}</style> </head> <body> <d-front-matter> <script async type="text/json">
+      {
+            "title": "如何扩展你的模型",
+            "description": "训练大语言模型常常像在炼丹，但理解并优化性能其实并不玄学。本书希望把「把语言模型扩展到大规模」这门系统工程讲清楚：TPU（以及 GPU）如何工作、它们彼此怎样通信，LLM 在真实硬件上如何运行，以及在训练与推理时该如何做并行化，让模型在大规模下依然跑得高效。如果你也曾好奇“训练这个 LLM 要花多少钱”“我自己部署它需要多少显存/内存”“AllGather 到底是什么”，希望这本书能帮到你。",
+            "published": "February 04, 2025",
+            "authors": [
+              
+              {
+                "author": "Jacob Austin",
+                "authorURL": "https://www.jacobaustin.org/",
+                "affiliations": [
+                  {
+                    "name": "Google DeepMind",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Sholto Douglas",
+                "authorURL": "https://x.com/_sholtodouglas",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Roy Frostig",
+                "authorURL": "https://cs.stanford.edu/~rfrostig/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Anselm Levskaya",
+                "authorURL": "https://anselmlevskaya.com/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Charlie Chen",
+                "authorURL": "https://x.com/charliexychen",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Sharad Vikram",
+                "authorURL": "https://sharadvikram.com/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Federico Lebron",
+                "authorURL": "https://fedelebron.com/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Peter Choy",
+                "authorURL": "https://x.com/pchoy95",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Vinay Ramasesh",
+                "authorURL": "https://x.com/vinayramasesh",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Albert Webson",
+                "authorURL": "https://representation.ai/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Reiner Pope<sup>*</sup>",
+                "authorURL": "https://x.com/reinerpope",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              }
+              
+            ],
+            "katex": {
+              "delimiters": [
+                {
+                  "left": "$$",
+                  "right": "$$",
+                  "display": true
+                },
+                {
+                  "left": "$",
+                  "right": "$",
+                  "display": false
+                }
+              ],
+              "macros": {
+                "\\red": "\\textcolor{red}{#1}",
+                "\\green": "\\textcolor{green}{#1}",
+                "\\blue": "\\textcolor{blue}{#1}",
+                "\\purple": "\\textcolor{purple}{#1}",
+                "\\orange": "\\textcolor{orange}{#1}",
+                "\\gray": "\\textcolor{gray}{#1}"
+              }
+            }
+          }
+    </script> </d-front-matter> <header> <script>
+    function goToTop() {
+      document.body.scrollTop = 0; // For Safari
+      document.documentElement.scrollTop = 0; // For Chrome, Firefox, IE and Opera
+    }
+
+    // When the user scrolls down 20px from the top of the document, show the button
+    window.onscroll = function() {scrollFunction()};
+
+    function scrollFunction() {
+      // Get the button:
+      let mybutton = document.getElementById("top-button");
+      if (!mybutton) return;
+
+      if (document.body.scrollTop > 40 || document.documentElement.scrollTop > 40) {
+        mybutton.style.display = "block";
+      } else {
+        mybutton.style.display = "none";
+      }
+  }
+  </script> <nav id="navbar" class="navbar navbar-light navbar-expand-sm fixed-top" role="navigation"> <div class="container"> <a class="navbar-brand title font-weight-lighter" href="/scaling-book"> How To Scale Your Model </a> <button class="navbar-toggler collapsed ml-auto" type="button" data-toggle="collapse" data-target="#navbarNav" aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation"> <span class="sr-only">Toggle navigation</span> <span class="icon-bar top-bar"></span> <span class="icon-bar middle-bar"></span> <span class="icon-bar bottom-bar"></span> </button> <div class="left-button section-button"><a href=""><svg viewbox="-78.5 0 512 512"><path d="M257 64L291 98 128 262 291 426 257 460 61 262 257 64Z"></path></svg></a></div> <div class="right-button section-button"><a href="roofline"><svg viewbox="-78.5 0 512 512"><path d="M98 460L64 426 227 262 64 98 98 64 294 262 98 460Z"></path></svg></a></div> <div class="collapse navbar-collapse text-right" id="navbarNav"> <ul class="navbar-nav ml-auto flex-nowrap"> <li class="nav-item "> <a class="nav-link" href="/scaling-book/"> </a> </li> <li class="nav-item nav-hidden"><a class="nav-link" href="">Previous Part</a></li> <li class="nav-item nav-hidden"><a class="nav-link" href="roofline">Next Part</a></li> <li class="nav-item dropdown "> <a class="nav-link dropdown-toggle" href="#" id="navbarDropdown" role="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"> <i class="ti ti-list dropdown-icon"></i> <span class="dropdown-text">目录</span> </a> <div class="dropdown-menu dropdown-menu-right" aria-labelledby="navbarDropdown"> <a class="dropdown-item " href="/scaling-book/index">第 0 部分：导言</a> <a class="dropdown-item " href="/scaling-book/roofline">第 1 部分：屋顶线入门</a> <a class="dropdown-item " href="/scaling-book/tpus">第 2 部分：TPU 全解析</a> <a class="dropdown-item " href="/scaling-book/sharding">第 3 部分：分片矩阵乘</a> <a class="dropdown-item " href="/scaling-book/transformers">第 4 部分：Transformer</a> <a class="dropdown-item " href="/scaling-book/training">第 5 部分：训练</a> <a class="dropdown-item " href="/scaling-book/applied-training">第 6 部分：训练 LLaMA</a> <a class="dropdown-item " href="/scaling-book/inference">第 7 部分：推理</a> <a class="dropdown-item " href="/scaling-book/applied-inference">第 8 部分：部署 LLaMA</a> <a class="dropdown-item " href="/scaling-book/profiling">第 9 部分：性能分析</a> <a class="dropdown-item " href="/scaling-book/jax-stuff">第 10 部分：JAX 全解析</a> <a class="dropdown-item " href="/scaling-book/conclusion">第 11 部分：结语</a> <a class="dropdown-item " href="/scaling-book/gpus">第 12 部分：GPU</a> </div> </li> <li class="toggle-container"> <button id="light-toggle" title="Change theme"> <i class="ti ti-sun-moon" id="light-toggle-system"></i> <i class="ti ti-moon-filled" id="light-toggle-dark"></i> <i class="ti ti-sun-filled" id="light-toggle-light"></i> </button> </li> </ul> </div> </div> </nav> <progress id="progress" value="0"> <div class="progress-container"> <span class="progress-bar"></span> </div> </progress> </header> <div class="post distill"> <d-title> <h1>如何扩展你的模型</h1> <p><span class="subtitle">TPU 上大语言模型的系统视角</span> <span class="subtitle-links">(第 0 部分：导言 | <a href="roofline">第 1 部分：屋顶线</a>)</span></p> <p>训练大语言模型常常像在炼丹，但理解并优化性能其实并不玄学。本书希望把「把语言模型扩展到大规模」这门系统工程讲清楚：TPU（以及 GPU）如何工作、它们彼此怎样通信，LLM 在真实硬件上如何运行，以及在训练与推理时该如何做并行化，让模型在大规模下依然跑得高效。如果你也曾好奇“训练这个 LLM 要花多少钱”“我自己部署它需要多少显存/内存”“AllGather 到底是什么”，希望这本书能帮到你。</p> </d-title> <d-byline></d-byline> <d-article> <d-contents> <nav class="l-text figcaption"> <h3>Contents</h3> <div> <a href="#%E5%85%A8%E4%B9%A6%E7%BB%93%E6%9E%84">全书结构</a> </div> <div> <a href="#%E7%AB%A0%E8%8A%82%E9%93%BE%E6%8E%A5">章节链接</a> </div> </nav> </d-contents> <figure> <picture> <source class="responsive-img-srcset" srcset="/scaling-book/assets/img/dragon-480.webp 480w,/scaling-book/assets/img/dragon-800.webp 800w,/scaling-book/assets/img/dragon-1400.webp 1400w," type="image/webp" sizes="95vw"></source> <img src="/scaling-book/assets/img/dragon.png" class="img-fluid" width="100%" height="auto" loading="lazy" onerror="this.onerror=null; $('.responsive-img-srcset').remove();"> </picture> </figure> <p>深度学习里依然有不少东西像“黑魔法”，但把模型跑得更快并不必然玄学——哪怕规模大到离谱也一样！从一块加速器到上万块芯片，有一些相当朴素的原则处处适用；搞懂它们，你就能做到很多实用的事：</p> <ul> <li>粗略估算模型各个部分离理论上限还有多远。</li> <li>在不同规模下更有把握地选择并行方案（把计算如何切到多设备上）。</li> <li>估算训练与运行大型 Transformer 的时间与成本。</li> <li>设计能吃到<a href="https://arxiv.org/abs/2205.14135" rel="external nofollow noopener" target="_blank">特定</a><a href="https://arxiv.org/abs/1911.02150" rel="external nofollow noopener" target="_blank">硬件</a><a href="https://arxiv.org/abs/2007.00072" rel="external nofollow noopener" target="_blank">优势</a>的算法。</li> <li>基于对瓶颈的清晰认识反推硬件设计，明确当前算法性能究竟被什么限制住。</li> </ul> <p><strong>建议背景：</strong>我们假设你对 LLM 与 Transformer 架构有基本认识，但不要求你了解它们在大规模下如何运作。你应该了解训练的基本概念，并且最好对 JAX 有一点点熟悉。入门材料可以看 Jalammar 的 <a href="https://jalammar.github.io/illustrated-transformer/" rel="external nofollow noopener" target="_blank">Transformer 图解</a> 和 <a href="https://arxiv.org/abs/1706.03762" rel="external nofollow noopener" target="_blank">原始 Transformer 论文</a>。另外也推荐看看 <a href="conclusion#further-reading">这份阅读清单</a>，里面有不少值得追的同时期/后续资料。</p> <p><strong>目标与反馈：</strong>读完后，你应该能比较自信地判断：在某个硬件平台上，要跑一个给定大小的 Transformer，该选哪种并行方式；训练和推理大概会花多久。如果你没达到这个感觉，欢迎邮件或留言告诉我们哪里讲得不清楚——我们很想把它写得更好。</p> <p class="announce">你也许会喜欢新加入的 <a href="gpus">第 12 节</a>：关于 NVIDIA GPU！</p> <h3 id="为什么你该在意">为什么你该在意？</h3> <p>三四年前，我不觉得大多数 ML 研究者需要懂这本书里的内容。但今天，就连“<small>小</small>”模型也常常跑在硬件极限边缘：想做出新东西，你不得不把「大规模下的效率」当成研究的一部分。<d-footnote>历史上，ML 研究大致在“系统创新”和“软件工程化”之间来回摇摆：Alex Krizhevsky 当年为了让 CNN 跑快，不得不写一些“邪门”的 CUDA；但没过几年，Theano、TensorFlow 这类库就让你不必再亲手下场。也许这里也会重复同样的故事：几年后，书里这些内容都会被更高层的抽象包起来。但缩放定律把我们的模型长期推到硬件前沿，几乎可以肯定——在可预见的未来，做前沿研究会越来越离不开对「如何在大规模硬件拓扑上高效扩展模型」的理解。</d-footnote> <strong>如果 benchmark 上涨 20% 的代价是屋顶线效率（roofline efficiency）掉 20%，那这 20% 往往没什么意义。</strong> 许多看起来很有前景的架构最后夭折，要么是它们在大规模下根本跑不高效，要么是没人投入足够工程把它们“磨”到能跑得动。</p> <p><strong>所谓“模型扩展（model scaling）”，目标是：训练或推理用的芯片数翻倍，吞吐量也近似线性翻倍。</strong> 这叫做 “<em>strong scaling</em>（强扩展）”。增加芯片（并行）通常能缩短计算时间，但代价是芯片间通信也变多。当通信时间超过计算时间，我们就会变成“通信受限（communication-bound）”，强扩展随之失效。<d-footnote>当计算变快，你往往还会在单芯片层面撞上瓶颈：你那块崭新的 TPU/GPU 也许标称 500 万亿次运算每秒，但如果参数在内存里搬来搬去把它拖住，实际跑到十分之一也不稀奇。单芯片的计算能力、内存带宽与总内存之间的相互制约，是“扩展”故事里绕不开的主线。</d-footnote>如果我们足够理解硬件，就能提前预判这些瓶颈会在哪里出现，从而重新设计或调整模型去避开它们。<d-footnote>硬件设计师面对的是反问题：在尽量降低成本的同时，为算法提供“刚刚好”的算力、带宽与内存。你可以想象这种“协同设计（co-design）”有多烧脑：往往要提前 2～3 年押注算法会长成什么样，等第一批芯片真的做出来时才见分晓。TPU 在这场游戏里可谓大获全胜：矩阵乘法这类计算的一个独特之处在于，它几乎比任何其他算法都“更吃算力、少吃内存”（每字节会做很多 FLOPs），因此早期 TPU 的脉动阵列架构在 perf/$ 上明显优于当时的 GPU。TPU 从一开始就为 ML 工作负载而生；而 GPU 也在 Tensor Core 的推动下快速向这个方向演进。反过来想：如果神经网络没有真正起飞，或者在关键点上换了一条路线，以至于 TPU（天然比 GPU 更不灵活）接不住，那代价会有多高。</d-footnote></p> <p><em>本书希望解释清楚：TPU（以及 GPU）硬件到底怎么工作？Transformer 架构又是如何为了适配当代硬件而演进的？我们希望它既能帮到设计新架构的研究者，也能帮到把现有 LLM 跑快的工程师。</em></p> <h2 id="全书结构">全书结构</h2> <p>全书结构大致如下：</p> <p><a href="roofline">第 1 节</a>介绍屋顶线（roofline）分析，以及哪些因素会限制我们继续扩展：通信、计算与内存。<a href="tpus">第 2 节</a>和<a href="sharding">第 3 节</a>会详细讲 TPU 如何工作——既包括单颗芯片，也包括更关键的：当它们组成互联集群、芯片间链路带宽/延迟受限时，系统整体会发生什么。我们会回答诸如：</p> <ul> <li>一个给定规模的矩阵乘大概该花多久？什么时候会被算力卡住，什么时候会被内存或通信带宽卡住？</li> <li>TPU 如何连成训练集群？系统每一段链路各自有多大带宽？</li> <li>在多块 TPU 之间 gather、scatter 或重新分布数组，需要多长时间？</li> <li>当矩阵在不同设备上的切分方式不同时，怎样才能高效相乘？</li> </ul> <figure> <picture> <source class="responsive-img-srcset" srcset="/scaling-book/assets/img/pointwise-product-480.webp 480w,/scaling-book/assets/img/pointwise-product-800.webp 800w,/scaling-book/assets/img/pointwise-product-1400.webp 1400w," type="image/webp" sizes="95vw"></source> <img src="/scaling-book/assets/img/pointwise-product.gif" class="img-small" width="100%" height="auto" loading="lazy" onerror="this.onerror=null; $('.responsive-img-srcset').remove();"> </picture> <figcaption class="caption"><b>图：</b>来自 <a href="tpus">第 2 节</a> 的示意图，展示 TPU 如何做逐元素乘法。根据数组大小与各段链路带宽的不同，我们可能会变成算力受限（能吃满硬件算力），也可能会变成内存受限（被内存加载拖住）。</figcaption> </figure> <p>五年前，ML 架构百花齐放——ConvNet、LSTM、MLP、Transformer……但今天，我们几乎只剩 Transformer 了<d-cite key="transformers"></d-cite>。我们非常相信：值得把 Transformer 的每一个部件都搞清楚——每一块矩阵的精确尺寸、归一化发生在哪里、每一部分有多少参数和 FLOPs。<d-footnote>FLOPs（FLoating point OPs）指浮点运算量，本质上就是需要做多少次加法与乘法。很多资料会把 FLOPs 当成“每秒运算次数”的意思；本文会用 FLOPs/s 来明确表示“每秒 FLOPs”。</d-footnote><a href="transformers">第 4 节</a>会仔细推一遍“Transformer 数学”：训练与推理时，参数量和 FLOPs 怎么数。算清这些，才能估出模型要占多少内存、计算/通信各要花多少时间，以及注意力机制相对前馈块何时会开始变成主要开销。</p> <figure> <picture> <source class="responsive-img-srcset" srcset="/scaling-book/assets/img/transformer-diagram-480.webp 480w,/scaling-book/assets/img/transformer-diagram-800.webp 800w,/scaling-book/assets/img/transformer-diagram-1400.webp 1400w," type="image/webp" sizes="95vw"></source> <img src="/scaling-book/assets/img/transformer-diagram.png" class="img-fluid" width="100%" height="auto" loading="lazy" onerror="this.onerror=null; $('.responsive-img-srcset').remove();"> </picture> <figcaption class="caption"><b>图：</b>标准 Transformer 层示意图：每一次矩阵乘（matmul）都用圆圈里的小点表示。所有参数（不含归一化）用紫色标出。<a href="transformers">第 4 节</a>会更详细地讲这张图。</figcaption> </figure> <p><a href="training">第 5 节：训练</a>和<a href="inference">第 7 节：推理</a>是本书的核心，我们会集中讨论一个根本问题：给定某个规模的模型和一定数量的芯片，我该如何并行化，才能尽量处在“强扩展”区间？问题看起来简单，答案却出奇复杂。大体上，把模型切到多芯片上主要有四类并行技术：<strong>数据并行（data）</strong>、<strong>张量并行（tensor）</strong>、<strong>流水线并行（pipeline）</strong>、<strong>专家并行（expert）</strong>；同时还有不少技术用来降低显存需求：<strong>重计算（rematerialization）</strong>、<strong>优化器/模型分片（也叫 ZeRO）</strong>、<strong>主机卸载（host offload）</strong>、<strong>梯度累积（gradient accumulation）</strong> 等。我们会在书里逐个讲清楚。</p> <p>我们希望读完这些章节后，你能在新架构或新设置下自己做出选择。<a href="applied-training">第 6 节</a>和<a href="applied-inference">第 8 节</a>则是更贴近实战的教程：把这些概念应用到很流行的开源模型 LLaMA 3 上。</p> <p>最后，<a href="profiling">第 9 节</a>与<a href="jax-stuff">第 10 节</a>会讲如何在 JAX 里落地这些想法，以及当事情跑偏时，如何做 profiling、debug。<a href="gpus">第 12 节</a>是新增章节，也会深入讲 GPU。</p> <p>全书过程中我们会穿插一些小问题，鼓励你自己动手算一算、推一推。你完全不必按顺序读、也不必读完所有章节。也欢迎随时反馈：目前这还是草稿，后续会持续修订。谢谢！</p> <p><em>特别感谢 James Bradbury 与 Blake Hechtman，他们推导与贡献了本书中不少关键想法。</em></p> <h3 class="next-section">话不多说，先从 <a href="roofline">第 1 节</a>（TPU 屋顶线）开始。</h3> <h2 id="章节链接">章节链接</h2> <p><em>这套内容可能比必要的略长，但希望不会把你劝退。前三章是铺垫，如果你已经很熟可以跳过；不过它们会引入后续要用的记号与思路。最后三个部分更偏实用：聚焦真实模型在真实硬件上的训练与推理。</em></p> <p><strong>第一部分：预备知识</strong></p> <ul> <li> <p><a href="roofline"><strong>第 1 章：屋顶线分析速览</strong></a>。算法主要受三件事限制：计算、通信与内存。用它们可以粗略估算算法能跑多快。</p> </li> <li> <p><a href="tpus"><strong>第 2 章：如何理解 TPU</strong></a>。TPU 怎么工作？这些特性会如何影响我们能训练/部署什么样的模型？</p> </li> <li> <p><a href="sharding"><strong>第 3 章：分片矩阵与如何相乘</strong></a>。我们用最爱的算子——（分片）矩阵乘法——来讲清模型分片与多 TPU 并行。</p> </li> </ul> <p><strong>第二部分：Transformer</strong></p> <ul> <li> <p><a href="transformers"><strong>第 4 章：你需要的 Transformer 数学就这些</strong></a>。一次前向/反向，Transformer 要做多少 FLOPs？参数量怎么算？KV cache 有多大？这里会把这些账算清楚。</p> </li> <li> <p><a href="training"><strong>第 5 章：训练时如何并行化 Transformer</strong></a>。FSDP、Megatron 分片、流水线并行……给定一定数量的芯片，怎样用最高效率训练某个规模、某个 batch size 的模型？</p> </li> <li> <p><a href="applied-training"><strong>第 6 章：在 TPU 上训练 LLaMA 3</strong></a>。如果用 TPU 来训练 LLaMA 3，会怎么做？需要多久？要花多少钱？</p> </li> <li> <p><a href="inference"><strong>第 7 章：Transformer 推理全解</strong></a>。模型训完还得“端上桌”——推理带来了新的约束：延迟，并且也会改写内存格局。我们会讲解解耦式（disaggregated）服务如何工作，以及该如何理解 KV cache。</p> </li> <li> <p><a href="applied-inference"><strong>第 8 章：在 TPU 上部署 LLaMA 3</strong></a>。用 TPU v5e 部署 LLaMA 3 要多少钱？延迟与吞吐之间有哪些权衡？</p> </li> </ul> <p><strong>第三部分：实战教程</strong></p> <ul> <li> <p><a href="profiling"><strong>第 9 章：如何分析 TPU 代码性能</strong></a>。真实 LLM 从来不会像理论推导那样“干净”。本章会介绍 JAX + XLA 这套栈，并讲如何用 JAX/TensorBoard profiler 找到并修掉真实问题。</p> </li> <li> <p><a href="jax-stuff"><strong>第 10 章：用 JAX 在 TPU 上编程</strong></a>。JAX 提供了一堆“看起来很魔法”的并行 API，但前提是你得知道该怎么用。这里有一些好玩的例子和推导题。</p> </li> </ul> <p><strong>第四部分：结语与附加内容</strong></p> <ul> <li> <p><a href="conclusion"><strong>第 11 章：结语与延伸阅读</strong></a>。收尾与推荐阅读：TPU 与 LLM 相关的更多材料。</p> </li> <li> <p><a href="gpus"><strong>第 12 章：如何理解 GPU</strong></a>。加餐章节：GPU 如何工作、如何互联、以及它们的屋顶线与 TPU 有何不同。</p> </li> </ul> </d-article> <d-appendix> <d-footnote-list></d-footnote-list> <d-citation-list></d-citation-list> <div class="base-grid appendix-entry"> <h3 style="grid-column: 0;">Miscellaneous</h3> <p class="author-footnote" style="grid-column: text;"><sup>*</sup>Work done at Google DeepMind, now at MatX.</p> </div> <div class="base-grid appendix-entry"> <h3 style="grid-column: 0;">Citation</h3> <p class="author-footnote">For attribution in academic contexts, please cite this work as:</p> <div class="author-footnote"> <div class="language-bibtex highlighter-rouge"><div class="highlight"><pre class="highlight"><code>    <span class="c">Austin et al., "How to Scale Your Model", Google DeepMind, online, 2025.</span>
+</code></pre></div></div> </div> <p class="author-footnote">or as a BibTeX entry:</p> <div class="author-footnote"> <div class="language-bibtex highlighter-rouge"><div class="highlight"><pre class="highlight"><code>    <span class="nc">@article</span><span class="p">{</span><span class="nl">scaling-book</span><span class="p">,</span>
+      <span class="na">title</span> <span class="p">=</span> <span class="s">{How to Scale Your Model}</span><span class="p">,</span>
+      <span class="na">author</span> <span class="p">=</span> <span class="s">{Austin, Jacob and Douglas, Sholto and Frostig, Roy and Levskaya, Anselm and Chen, Charlie and Vikram, Sharad
+      and Lebron, Federico and Choy, Peter and Ramasesh, Vinay and Webson, Albert and Pope, Reiner}</span><span class="p">,</span>
+      <span class="na">publisher</span> <span class="p">=</span> <span class="s">{Google DeepMind}</span><span class="p">,</span>
+      <span class="na">howpublished</span> <span class="p">=</span> <span class="s">{Online}</span><span class="p">,</span>
+      <span class="na">note</span> <span class="p">=</span> <span class="s">{Retrieved from https://jax-ml.github.io/scaling-book/}</span><span class="p">,</span>
+      <span class="na">year</span> <span class="p">=</span> <span class="s">{2025}</span>
+    <span class="p">}</span>
+</code></pre></div></div> </div> </div> </d-appendix> <d-bibliography src="/scaling-book/assets/bibliography/main.bib"></d-bibliography> <div id="giscus_thread" style="max-width: 930px; margin: 0 auto;"> <script>
+      let giscusTheme = determineComputedTheme();
+      let giscusAttributes = {
+        src: 'https://giscus.app/client.js',
+        'data-repo': 'jax-ml/scaling-book',
+        'data-repo-id': '',
+        'data-category': 'General',
+        'data-category-id': '',
+        'data-mapping': 'title',
+        'data-strict': '1',
+        'data-reactions-enabled': '1',
+        'data-emit-metadata': '0',
+        'data-input-position': 'bottom',
+        'data-theme': giscusTheme,
+        'data-loading': '1',
+        'data-lang': 'en',
+        crossorigin: 'anonymous',
+        async: '',
+      };
+
+      let giscusScript = document.createElement('script');
+      Object.entries(giscusAttributes).forEach(([key, value]) => giscusScript.setAttribute(key, value));
+      document.getElementById('giscus_thread').appendChild(giscusScript);
+    </script> <noscript>Please enable JavaScript to view the <a href="http://giscus.app/?ref_noscript" rel="external nofollow noopener" target="_blank">comments powered by giscus.</a> </noscript> </div> </div> <footer class="sticky-bottom mt-5" role="contentinfo"> <div class="container"> © Copyright 2026 . Powered by <a href="https://jekyllrb.com/" target="_blank" rel="external nofollow noopener">Jekyll</a> with <a href="https://github.com/alshedivat/al-folio" rel="external nofollow noopener" target="_blank">al-folio</a> theme. Hosted by <a href="https://pages.github.com/" target="_blank" rel="external nofollow noopener">GitHub Pages</a>. </div> </footer> <script src="https://cdn.jsdelivr.net/npm/jquery@3.6.0/dist/jquery.min.js" integrity="sha256-/xUj+3OJU5yExlq6GSYGSHk7tPXikynS7ogEvDej/m4=" crossorigin="anonymous"></script> <script src="/scaling-book/assets/js/bootstrap.bundle.min.js"></script> <script src="https://cdn.jsdelivr.net/npm/mdbootstrap@4.20.0/js/mdb.min.js" integrity="sha256-NdbiivsvWt7VYCt6hYNT3h/th9vSTL4EDWeGs5SN3DA=" crossorigin="anonymous"></script> <script defer src="https://cdn.jsdelivr.net/npm/medium-zoom@1.1.0/dist/medium-zoom.min.js" integrity="sha256-ZgMyDAIYDYGxbcpJcfUnYwNevG/xi9OHKaR/8GK+jWc=" crossorigin="anonymous"></script> <script defer src="/scaling-book/assets/js/zoom.js?85ddb88934d28b74e78031fd54cf8308"></script> <script src="/scaling-book/assets/js/no_defer.js?2781658a0a2b13ed609542042a859126"></script> <script defer src="/scaling-book/assets/js/common.js?e0514a05c5c95ac1a93a8dfd5249b92e"></script> <script defer src="/scaling-book/assets/js/copy_code.js?12775fdf7f95e901d7119054556e495f" type="text/javascript"></script> <script defer src="/scaling-book/assets/js/jupyter_new_tab.js?d9f17b6adc2311cbabd747f4538bb15f"></script> <script defer type="text/javascript" id="MathJax-script" src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js" integrity="sha256-MASABpB4tYktI2Oitl4t+78w/lyA+D7b/s9GEP0JOGI=" crossorigin="anonymous"></script> <script src="/scaling-book/assets/js/mathjax-setup.js?70d799092f862ad98c7876aa47712e20"></script> <script defer src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6" crossorigin="anonymous"></script> <script defer src="/scaling-book/assets/js/progress-bar.js?2f30e0e6801ea8f5036fa66e1ab0a71a" type="text/javascript"></script> <script src="/scaling-book/assets/js/vanilla-back-to-top.min.js?f40d453793ff4f64e238e420181a1d17"></script> <script>
+    addBackToTop();
+  </script> </body> </html>

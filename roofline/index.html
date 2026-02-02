@@ -1,0 +1,232 @@
+<!DOCTYPE html> <html> <head> <meta http-equiv="Content-Type" content="text/html; charset=UTF-8"> <meta charset="utf-8"> <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no"> <meta http-equiv="X-UA-Compatible" content="IE=edge"> <title> 屋顶线（Roofline）全解 | How To Scale Your Model </title> <meta name="author" content=" "> <meta name="description" content="把算法跑在硬件上时，通常会被三件事卡住：算得有多快（OPs/秒）、数据搬得有多快（字节/秒），以及能存下多少数据（字节）。屋顶线（roofline）约束让我们可以对一次计算的耗时做上界与下界估计。"> <meta name="keywords" content="scaling, jax, llms, transformers, tpus, google, deepmind, parallelism, pallas"> <link rel="stylesheet" href="/scaling-book/assets/css/bootstrap.min.css?a4b3f509e79c54a512b890d73235ef04"> <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/mdbootstrap@4.20.0/css/mdb.min.css" integrity="sha256-jpjYvU3G3N6nrrBwXJoVEYI/0zw8htfFnhT9ljN3JJw=" crossorigin="anonymous"> <link defer rel="stylesheet" href="/scaling-book/assets/css/academicons.min.css?f0b7046b84e425c55f3463ac249818f5"> <link defer rel="stylesheet" href="/scaling-book/assets/css/scholar-icons.css?62b2ac103a88034e6882a5be5f3e2772"> <link defer rel="stylesheet" type="text/css" href="https://fonts.googleapis.com/css?family=Roboto:300,400,500,700|Roboto+Slab:100,300,400,500,700|Material+Icons&amp;display=swap"> <link defer rel="stylesheet" href="/scaling-book/assets/css/jekyll-pygments-themes-vs.css?4ee1a2facd1a8a76347f4bd43a740500" media="" id="highlight_theme_light"> <link rel="shortcut icon" href="/scaling-book/assets/img/favicon.ico?fddbd8c2ec231ba2060e67c85de32a55"> <link rel="stylesheet" href="/scaling-book/assets/css/main.css?d41d8cd98f00b204e9800998ecf8427e"> <link rel="canonical" href="https://jax-ml.github.io/scaling-book/roofline/"> <script src="/scaling-book/assets/js/theme.js?9a0c749ec5240d9cda97bc72359a72c0"></script> <link defer rel="stylesheet" href="/scaling-book/assets/css/jekyll-pygments-themes-native.css?5847e5ed4a4568527aa6cfab446049ca" media="none" id="highlight_theme_dark"> <script>
+    initTheme();
+  </script> <script src="/scaling-book/assets/js/distillpub/template.v2.js"></script> <script src="/scaling-book/assets/js/distillpub/transforms.v2.js"></script> <style type="text/css">{{page._styles}}</style> </head> <body> <d-front-matter> <script async type="text/json">
+      {
+            "title": "屋顶线（Roofline）全解",
+            "description": "把算法跑在硬件上时，通常会被三件事卡住：算得有多快（OPs/秒）、数据搬得有多快（字节/秒），以及能存下多少数据（字节）。屋顶线（roofline）约束让我们可以对一次计算的耗时做上界与下界估计。",
+            "published": "February 04, 2025",
+            "authors": [
+              
+              {
+                "author": "Jacob Austin",
+                "authorURL": "https://www.jacobaustin.org/",
+                "affiliations": [
+                  {
+                    "name": "Google DeepMind",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Sholto Douglas",
+                "authorURL": "https://x.com/_sholtodouglas",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Roy Frostig",
+                "authorURL": "https://cs.stanford.edu/~rfrostig/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Anselm Levskaya",
+                "authorURL": "https://anselmlevskaya.com/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Charlie Chen",
+                "authorURL": "https://x.com/charliexychen",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Sharad Vikram",
+                "authorURL": "https://sharadvikram.com/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Federico Lebron",
+                "authorURL": "https://fedelebron.com/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Peter Choy",
+                "authorURL": "https://x.com/pchoy95",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Vinay Ramasesh",
+                "authorURL": "https://x.com/vinayramasesh",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Albert Webson",
+                "authorURL": "https://representation.ai/",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              },
+              
+              {
+                "author": "Reiner Pope<sup>*</sup>",
+                "authorURL": "https://x.com/reinerpope",
+                "affiliations": [
+                  {
+                    "name": "",
+                    "url": ""
+                  }
+                ]
+              }
+              
+            ],
+            "katex": {
+              "delimiters": [
+                {
+                  "left": "$$",
+                  "right": "$$",
+                  "display": true
+                },
+                {
+                  "left": "$",
+                  "right": "$",
+                  "display": false
+                }
+              ],
+              "macros": {
+                "\\red": "\\textcolor{red}{#1}",
+                "\\green": "\\textcolor{green}{#1}",
+                "\\blue": "\\textcolor{blue}{#1}",
+                "\\purple": "\\textcolor{purple}{#1}",
+                "\\orange": "\\textcolor{orange}{#1}",
+                "\\gray": "\\textcolor{gray}{#1}"
+              }
+            }
+          }
+    </script> </d-front-matter> <header> <script>
+    function goToTop() {
+      document.body.scrollTop = 0; // For Safari
+      document.documentElement.scrollTop = 0; // For Chrome, Firefox, IE and Opera
+    }
+
+    // When the user scrolls down 20px from the top of the document, show the button
+    window.onscroll = function() {scrollFunction()};
+
+    function scrollFunction() {
+      // Get the button:
+      let mybutton = document.getElementById("top-button");
+      if (!mybutton) return;
+
+      if (document.body.scrollTop > 40 || document.documentElement.scrollTop > 40) {
+        mybutton.style.display = "block";
+      } else {
+        mybutton.style.display = "none";
+      }
+  }
+  </script> <nav id="navbar" class="navbar navbar-light navbar-expand-sm fixed-top" role="navigation"> <div class="container"> <a class="navbar-brand title font-weight-lighter" href="/scaling-book"> How To Scale Your Model </a> <button class="navbar-toggler collapsed ml-auto" type="button" data-toggle="collapse" data-target="#navbarNav" aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation"> <span class="sr-only">Toggle navigation</span> <span class="icon-bar top-bar"></span> <span class="icon-bar middle-bar"></span> <span class="icon-bar bottom-bar"></span> </button> <div class="left-button section-button"><a href=".."><svg viewbox="-78.5 0 512 512"><path d="M257 64L291 98 128 262 291 426 257 460 61 262 257 64Z"></path></svg></a></div> <div class="right-button section-button"><a href="../tpus"><svg viewbox="-78.5 0 512 512"><path d="M98 460L64 426 227 262 64 98 98 64 294 262 98 460Z"></path></svg></a></div> <div class="collapse navbar-collapse text-right" id="navbarNav"> <ul class="navbar-nav ml-auto flex-nowrap"> <li class="nav-item "> <a class="nav-link" href="/scaling-book/"> </a> </li> <li class="nav-item nav-hidden"><a class="nav-link" href="..">Previous Part</a></li> <li class="nav-item nav-hidden"><a class="nav-link" href="../tpus">Next Part</a></li> <li class="nav-item dropdown "> <a class="nav-link dropdown-toggle" href="#" id="navbarDropdown" role="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"> <i class="ti ti-list dropdown-icon"></i> <span class="dropdown-text">目录</span> </a> <div class="dropdown-menu dropdown-menu-right" aria-labelledby="navbarDropdown"> <a class="dropdown-item " href="/scaling-book/index">第 0 部分：导言</a> <a class="dropdown-item " href="/scaling-book/roofline">第 1 部分：屋顶线入门</a> <a class="dropdown-item " href="/scaling-book/tpus">第 2 部分：TPU 全解析</a> <a class="dropdown-item " href="/scaling-book/sharding">第 3 部分：分片矩阵乘</a> <a class="dropdown-item " href="/scaling-book/transformers">第 4 部分：Transformer</a> <a class="dropdown-item " href="/scaling-book/training">第 5 部分：训练</a> <a class="dropdown-item " href="/scaling-book/applied-training">第 6 部分：训练 LLaMA</a> <a class="dropdown-item " href="/scaling-book/inference">第 7 部分：推理</a> <a class="dropdown-item " href="/scaling-book/applied-inference">第 8 部分：部署 LLaMA</a> <a class="dropdown-item " href="/scaling-book/profiling">第 9 部分：性能分析</a> <a class="dropdown-item " href="/scaling-book/jax-stuff">第 10 部分：JAX 全解析</a> <a class="dropdown-item " href="/scaling-book/conclusion">第 11 部分：结语</a> <a class="dropdown-item " href="/scaling-book/gpus">第 12 部分：GPU</a> </div> </li> <li class="toggle-container"> <button id="light-toggle" title="Change theme"> <i class="ti ti-sun-moon" id="light-toggle-system"></i> <i class="ti ti-moon-filled" id="light-toggle-dark"></i> <i class="ti ti-sun-filled" id="light-toggle-light"></i> </button> </li> </ul> </div> </div> </nav> <progress id="progress" value="0"> <div class="progress-container"> <span class="progress-bar"></span> </div> </progress> </header> <div class="post distill"> <d-title> <h1>屋顶线（Roofline）全解</h1> <p>Part 1 of <a href="/scaling-book">How To Scale Your Model</a> (<a href="..">第 0 部分：导言</a> | <a href="../tpus">第 2 部分：TPU</a>)</p> <p>把算法跑在硬件上时，通常会被三件事卡住：算得有多快（OPs/秒）、数据搬得有多快（字节/秒），以及能存下多少数据（字节）。屋顶线（roofline）约束让我们可以对一次计算的耗时做上界与下界估计。</p> </d-title> <d-byline></d-byline> <d-article> <d-contents> <nav class="l-text figcaption"> <h3>Contents</h3> <div> <a href="#%E6%97%B6%E9%97%B4%E9%83%BD%E5%8E%BB%E5%93%AA%E5%84%BF%E4%BA%86">时间都去哪儿了？</a> </div> <div> <a href="#"></a> </div> <ul> <li> <a href="#%E5%8F%AF%E8%A7%86%E5%8C%96%E5%B1%8B%E9%A1%B6%E7%BA%BF">可视化屋顶线</a> </li> <li> <a href="#%E7%9F%A9%E9%98%B5%E4%B9%98%E6%B3%95">矩阵乘法</a> </li> <li> <a href="#%E7%BD%91%E7%BB%9C%E9%80%9A%E4%BF%A1%E5%B1%8B%E9%A1%B6%E7%BA%BF">网络通信屋顶线</a> </li> </ul> <div> <a href="#%E7%BB%83%E4%B9%A0%E9%A2%98">练习题</a> </div> </nav> </d-contents> <h2 id="时间都去哪儿了">时间都去哪儿了？</h2> <p>先从一个看似“幼稚”的问题开始：<em>为什么某个算法要跑 50ms，而不是 50s 或 5ms</em>？模型里到底发生了什么在吃时间？我们应该期望它大概跑多久？</p> <p><strong>计算：</strong>深度学习模型本质上就是一堆矩阵乘法；每个矩阵乘法由浮点乘法与加法等“运算”（FLOPs）组成。加速器的算力决定了它们要算多久：</p> \[\begin{equation} T_\text{math} = \frac{\text{Computation FLOPs}}{\text{Accelerator FLOPs/s}} \end{equation}\] <p>比如，NVIDIA H100 的 bfloat16 峰值大约是 9.89e14 FLOPs/s<d-footnote>bf16 是 <a href="https://en.wikipedia.org/wiki/Bfloat16_floating-point_format" rel="external nofollow noopener" target="_blank">bfloat16</a> 的缩写，一种 ML 里很常见的 16 位浮点格式。</d-footnote>，而 TPU v6e 的峰值大约是 9.1e14 FLOPs/s。<d-footnote>H100 和 B200 通常只能达到标称峰值 FLOPs 的 80–85%，而 TPU 在正常使用中更接近 95%。</d-footnote>因此，做 1e12 次 FLOPs，在 H100 上大约需要 <code class="language-plaintext highlighter-rouge">1e12 / 9.89e14 = 1.01ms</code>；在 TPU v6e 上大约需要 <code class="language-plaintext highlighter-rouge">1e12 / 9.1e14 = 1.1ms</code>。<d-footnote>注意这些芯片的定价不同，这里并没有按成本做归一化比较。</d-footnote></p> <p><strong>芯片内通信：</strong>在一颗加速器内部，张量需要在片上存储（HBM）与计算核心之间来回搬运。这个链路的带宽通常叫作 “HBM 带宽”<d-footnote>NVIDIA 也会把它叫作 “memory bandwidth（内存带宽）”。</d-footnote>。在 H100 上，<a href="https://www.nvidia.com/en-us/data-center/h100/" rel="external nofollow noopener" target="_blank">大约是 3.35TB/s</a>；在 TPU v6e 上，<a href="https://cloud.google.com/tpu/docs/v6e" rel="external nofollow noopener" target="_blank">大约是 1.6TB/s</a>。</p> <p><strong>芯片间通信：</strong>当我们把模型分布到多颗加速器上时，张量经常需要在它们之间传输。硬件上通常会有几种不同的通信通道（如 ICI、DCN、PCIe），它们的带宽各不相同。</p> <p>无论是芯片内还是芯片间，通信都用“字节/秒”来衡量；总通信时间可以用下面这个式子估计：</p> \[\begin{equation} T_\text{comms} = \frac{\text{Communication Bytes}}{\text{Network/Memory Bandwidth Bytes/s}} \end{equation}\] <p>通常（但并非总是），单芯片内的计算可以与芯片内/芯片间通信重叠。这意味着：<strong>训练与推理时间可以用计算时间与通信时间的较大者作为下界</strong>；也可以<strong>用两者之和作为上界</strong>。在实践中，我们常以“最大值”为优化目标：代数更简单，而且通过尽量让通信与计算重叠，我们往往能逼近这个界限。若以最大值为目标，上界与下界最多只差 2 倍，因为 $T_\text{math} + T_\text{comms} \leq 2 * \max(T_\text{math}, T_\text{comms})$。要进一步提高精度，就需要对“重叠区”与各种额外开销建模；这通常要结合你具体的模型与目标系统做 profiling 才能校准。</p> \[\begin{equation} T_\text{lower}=\max(T_\text{math}, T_\text{comms}) \end{equation}\] \[\begin{equation} T_\text{upper} = T_\text{math} + T_\text{comms} \end{equation}\] <p>如果我们假设通信与计算可以完美重叠，那么当 $T_\text{math} &gt; T_\text{comms}$ 时，硬件就能被充分利用——我们称之为“算力受限（compute-bound）”。当 $T_\text{comms} &gt; T_\text{math}$ 时，我们就会变成“通信受限（communication-bound）”：加速器会有一部分 FLOPs/s 浪费在等数据搬运上。判断某个算子更偏算力受限还是通信受限，一个常用指标是它的“<strong>算术强度（arithmetic intensity）</strong>”，也常叫“<strong>操作强度（operational intensity）</strong>”。</p> <p><strong>定义：</strong>算法的算术强度，等于它执行的总 FLOPs 除以需要通信（芯片内或芯片间）的总字节数。</p> \[\begin{equation} \text{Arithmetic Intensity} = \frac{\text{Computation FLOPs}}{\text{Communication Bytes}} \end{equation}\] <p>算术强度衡量的是某个算子“每搬 1 字节能做多少 FLOPs”。一阶近似下，当算术强度很高时，$T_\text{math}$ 相对 $T_\text{comms}$ 更大，我们通常能吃满大部分可用 FLOPs；反过来则通信更慢、算力被闲置。两者交叉的拐点，就是硬件的“峰值算术强度（peak arithmetic intensity）”：峰值 FLOPs/s 与带宽之比。</p> \[\begin{align*} T_\text{math} &gt; T_\text{comms} \Leftrightarrow \frac{\text{Computation FLOPs}} {\text{Accelerator FLOPs/s}} &gt; \frac{\text{Communication Bytes}}{\text{Bandwidth Bytes/s}} &amp; \\[0.5em] \Leftrightarrow \frac{\text{Computation FLOPs}}{\text{Communication Bytes}} &gt; \frac{\text{Accelerator FLOPs/s}}{\text{Bandwidth Bytes/s}} &amp; \\[0.5em] \Leftrightarrow \text{Intensity}(\text{Computation}) &gt; \text{Intensity}(\text{Accelerator}) &amp; \\ \end{align*}\] <p>$\text{Intensity}(\text{Accelerator})$ 表示：当我们的加速器达到峰值 FLOPs/s 时所需的算术强度。<strong>以 TPU v5e 的 MXU 为例，这个值大约是 240 FLOPs/字节</strong>：因为 TPU 的峰值是 <code class="language-plaintext highlighter-rouge">1.97e14</code> FLOPs/s，而从 HBM 读取的带宽约为 <code class="language-plaintext highlighter-rouge">8.2e11</code> 字节/s。<d-footnote>MXU 是 TPU 上的矩阵乘单元。这里特意说明，是因为 TPU 还有其他加速器（如 VPU）负责逐元素运算，它们的峰值 FLOPs/s 不同。</d-footnote>这意味着：如果某个算法的算术强度低于 240 FLOPs/字节，它就会被“搬字节”卡住，从而无法充分利用硬件。<d-footnote>这只在算法从 HBM 读取权重、并且在 MXU 上运行时成立。正如下一节会提到的，有时我们可以把参数放在带宽更高的 VMEM 中。很多算法也会跑在 VPU 上，性能特性不同。</d-footnote>我们来看一个例子：</p> <p><strong><span style="color:#7ab5ff">例子（点积）</span>：</strong>要用 bfloat16 精度计算两个向量的点积 <code class="language-plaintext highlighter-rouge">x • y: bf16[N], bf16[N] → bf16[1]</code>，我们需要从内存中加载 $x$ 和 $y$（每个都是 $2 * N = 2N$ 字节），做 $N$ 次乘法与 $N-1$ 次加法，并把结果的 $2$ 字节写回 HBM： \(\begin{equation} \text{Intensity}(\text{dot product}) = \frac{\text{Total FLOPs}}{\text{Total Bytes}} = \frac{N + N - 1}{2N + 2N + 2} = \frac{2N - 1}{4N + 2} \rightarrow \frac{1}{2} \end{equation}\)</p> <p>当 $N\rightarrow\infty$ 时，上式趋近 $\frac{1}{2}$。也就是说，点积的算术强度大约是 $\frac{1}{2}$：每加载 1 字节，只能做 0.5 次浮点运算。这显然低于硬件的峰值算术强度，所以我们会是通信/带宽受限。<d-footnote>严格来说，上面的 240 并不是这里该对比的数：正如下一节会看到的，点积跑在 VPU 而不是 MXU 上。TPU v5p 的 VPU 峰值大约是 7e12 FLOPs/s，因此它的临界算术强度大约是 3；这里我们仍然有点偏通信受限。无论如何，算术强度低且几乎不随规模增长，意味着在大多数硬件上都很难做到算力受限。</d-footnote></p> <h3 id="可视化屋顶线">可视化屋顶线</h3> <p>我们可以用 <strong>屋顶线图（roofline plot）</strong>把“算力”和“带宽”的权衡画出来：纵轴是算法在某硬件上可达到的峰值吞吐（FLOPs/s），横轴是算法的算术强度。下面是一个双对数示例图：</p> <figure> <picture> <source class="responsive-img-srcset" srcset="/scaling-book/assets/img/roofline-improved-480.webp 480w,/scaling-book/assets/img/roofline-improved-800.webp 800w,/scaling-book/assets/img/roofline-improved-1400.webp 1400w," type="image/webp" sizes="95vw"></source> <img src="/scaling-book/assets/img/roofline-improved.png" class="img-fluid" width="100%" height="auto" loading="lazy" onerror="this.onerror=null; $('.responsive-img-srcset').remove();"> </picture> <figcaption class="caption"><b>图：</b>一个屋顶线图示例：两种算术强度不同的算法（Algo 1、Algo 2），以及它们在不同带宽（BW1、BW2）下对应的理论峰值吞吐。红色区域表示：在两种带宽下都受带宽限制，会浪费一部分硬件峰值 FLOPs/s；黄色区域表示：只在较低带宽（BW1）下受限；绿色区域表示：在所有带宽下都算力受限。在这里，我们已经用满加速器峰值 FLOPs/s，继续提升带宽或算术强度都不会再带来收益。</figcaption> </figure> <p>如图所示，随着算术强度变大（从左到右），算法的吞吐（FLOPs/s）一开始会近似线性增长，直到撞上硬件的临界算术强度——以 TPU v5e 为例是 240。算术强度低于这个阈值的算法，会受带宽限制（红色区域）；右侧的算法则能吃满算力（绿色区域）。图里 Algo 1 偏通信/带宽受限，只用到了硬件峰值 FLOPs/s 的一部分；Algo 2 则是算力受限。一般来说，要提升算法性能，要么提高它的算术强度，要么提高可用内存带宽（比如从 BW1 升到 BW2）。</p> <h3 id="矩阵乘法">矩阵乘法</h3> <p>来看我们很快就会最爱的算法：矩阵乘法（matmul）。记 $X * Y \rightarrow Z$，其中 $X$ 的形状为 $\text{bf16}[B, D]$，$Y$ 的形状为 $\text{bf16}[D, F]$，$Z$ 的形状为 $\text{bf16}[B, F]$。做一次 matmul，需要加载 $2DF + 2BD$ 字节，执行 $2BDF$ FLOPs，并把 $2BF$ 字节写回。<d-footnote>严格来说是 $BF \times (2D - 1)$ FLOPs，但近似 $2BDF$ 已够用。来源是 $BDF$ 次乘法与 $BF * (D-1)$ 次加法。更多细节见第 4 节。</d-footnote><d-footnote>matmul 的输出严格说是 float32，但通常在写回 HBM 前会 cast 回 bfloat16。</d-footnote>因此：</p> \[\begin{equation} \text{Intensity}(\text{matmul}) = \frac{2BDF}{2BD + 2DF + 2BF} = \frac{BDF}{BD + DF + BF} \end{equation}\] <p>如果我们假设“batch size” $B$ 相对 $D$ 和 $F$ 很小，就能得到一个很漂亮的简化：</p> \[\begin{equation} \frac{BDF}{BD + DF + BF} \approx \frac{BDF}{DF} = B \end{equation}\] \[\begin{equation} \text{Intensity}(\text{matmul}) &gt; \text{Intensity}(\text{TPU}) \implies B &gt; \frac{1.97e14}{8.20e11} = 240 \end{equation}\] <p>这个假设对 Transformer 的 matmul 很常见：我们通常每个副本（per-replica）的本地 batch 规模是 $B &lt; 1024$ 个 token（<em>不是序列数</em>），但 $D$ 和 $F$ 往往都大于 8000。因此，一个非常简单的经验法则是：当每个副本<d-footnote>这里强调 per-replica：如果我们通过模型分片让 matmul 用上更多芯片，算力与内存带宽通常会同时按比例增加，因此“临界 batch size”对模型权重的每一份独立拷贝成立。</d-footnote>的 token batch 大于 240 时，就会进入算力受限（compute-bound）。</p> <p class="takeaway"><strong>要点：</strong>在大多数 TPU 上，要让一个 bfloat16 的 matmul 处于算力受限，需要每个副本的 token batch 大于 240。<d-footnote>注意这 _不是_ 通常意义上的“序列 batch size”。很多屋顶线只取决于 token 数量——不管这些 token 属于同一个序列还是不同序列。比如：在 128 张 GPU 上跑 512 条序列、每条 4096 token 的 batch，总 token 数是 `512 * 4096 = 2M`，那么每张卡的本地 token batch 大约是 16k。</d-footnote></p> <p>当然，这条规则也有一些重要的例外，我们会在后面的题目里进一步展开，尤其是量化相关（例如：激活做了量化，但 FLOPs 仍按高精度算）。不过它依然是个值得记住的经验：对 GPU 来说，这个数通常略高一些（更接近 300），但结论相同。并且，当我们把一个大 matmul <a href="https://docs.jax.dev/en/latest/pallas/tpu/matmul.html#your-first-matrix-multiplication-kernel" rel="external nofollow noopener" target="_blank">分解成许多小 matmul</a> 时，tile 大小也会影响强度。<d-footnote>做大矩阵乘时，我们需要把它切成能放进更高带宽片上存储（VMEM/SMEM/TMEM）的 tile。这样会导致某些块被重复加载，因此“只加载 $O(N^2)$ 字节”就不再严格成立。以一个 $(m, k) \cdot (k, n)$ matmul 为例，tile 大小是 $bm$, $bk$, $bn$。令 $tm = m / bm$ 等，则总 FLOPs 为 $2 \cdot tm \cdot tn \cdot tk \cdot bm \cdot bn \cdot bk$，总字节数为 $2 \cdot tm \cdot tn \cdot (tk \cdot (bm \cdot bk + bk \cdot bn) + 2 \cdot bm \cdot bn)$。忽略最后一项时，强度近似为 $bm \cdot bn / (bm + bn)$，和上面的结论相呼应。</d-footnote>更底层的 GPU/TPU 细节我们会在<a href="../tpus">下一节</a>展开。</p> <h3 id="网络通信屋顶线">网络通信屋顶线</h3> <p>到目前为止，我们讨论的都是“内存带宽屋顶线”，而且都发生在<strong>单颗芯片内部</strong>。但这绝不是唯一情况。事实上，本书里我们真正关心的很多屋顶线，都会涉及<strong>芯片间通信</strong>：尤其是那些矩阵被切分到多块 TPU 上的矩阵乘法。</p> <p>举个稍微“刻意”的例子：我们要相乘两个大矩阵 $X\sim \text{bfloat16[B, D]}$ 与 $Y \sim \text{bfloat16[D, F]}$，并且它们沿着 $D$ 维均匀切到 2 块 TPU/GPU 上。要完成这次乘法（正如<a href="../sharding">第 3 节</a>会讲到的），我们可以让每块芯片各算一半：TPU 0 计算 <code class="language-plaintext highlighter-rouge">A = X[:, :D // 2] @ Y[:D // 2, :]</code>，TPU 1 计算 <code class="language-plaintext highlighter-rouge">B = X[:, D // 2:] @ Y[D // 2:, :]</code>；然后把得到的“部分和（partial sums）”互相拷过去并相加。假设每个方向能拷 <code class="language-plaintext highlighter-rouge">4.5e10</code> 字节/秒，每块芯片的算力是 <code class="language-plaintext highlighter-rouge">1.97e14</code> FLOPs/s，那么 $T_\text{math}$ 和 $T_\text{comms}$ 分别是多少？</p> <p>$T_\text{math}$ 显然是之前的一半：因为每块芯片只做了一半的工作。<d-footnote>这里我们忽略了把两份部分和相加所需的 FLOPs（额外的 BF 次加法），但这通常可以忽略。</d-footnote></p> \[T_\text{math} = \frac{2BDF}{2 \cdot \text{Accelerator FLOPs/s}} = \frac{BDF}{1.97e14}\] <p>那 $T_\text{comms}$ 呢？此时它指的是<strong>芯片间通信</strong>时间：发送的总字节数除以网络带宽，即：</p> \[T_\text{comms} = \frac{2BF}{\text{Network Bandwidth}} = \frac{2BF}{4.5e10}\] <p>因此，我们会在什么条件下变成“算力受限”（这次是<strong>相对于芯片间网络</strong>而言）？当 \(\text{Intensity}(\text{matmul (2-chips)}) &gt; \text{Intensity}(\text{TPU w.r.t. inter-chip network})\) 时就会发生。等价地，当 $\frac{BDF}{2BF} = \frac{D}{2} &gt; \frac{1.97e14}{4.5e10} = 4377$，也就是 $D &gt; 8755$ 时成立。注意：和之前不同，这个临界阈值现在依赖 $D$ 而不是 $B$！不妨想想原因是什么。这个例子只是冰山一角，但它说明：这种“跨芯片通信屋顶线”对于判断我们何时能把算子并行到多块 TPU 上至关重要。</p> <h2 id="练习题">练习题</h2> <p><strong>问题 1（int8 matmul）：</strong>假设我们想用 int8 精度（每个参数 1 字节）来做矩阵乘 $X[B, D] \cdot_D Y[D, F] \rightarrow Z[B, F]$，而不是 bfloat16（每个参数 2 字节），<d-footnote>这里以及后文我们用 $A \cdot_D B$ 表示乘法沿 $D$ 维做 contraction（张量收缩）。这算是一种“借用” einsum 记号的写法。</d-footnote>因为 TPU/GPU 往往能在更低精度下跑得更快。</p> <ol> <li>需要从内存加载多少字节？需要写回多少字节？</li> <li>总共做了多少 OPs？</li> <li>算术强度是多少？</li> <li>用屋顶线估计 $T_\text{math}$ 和 $T_\text{comms}$ 分别是多少？整个操作的合理上下界是什么？</li> </ol> <p>假设 HBM 带宽是 <code class="language-plaintext highlighter-rouge">8.1e11</code> 字节/s，int8 的峰值 OPs/s 是 <code class="language-plaintext highlighter-rouge">3.94e14</code>（大约是 bfloat16 的 2 倍）。</p> <details><summary>点此查看答案</summary> <ol> <li>因为参数存成 int8，每个参数 1 字节，所以从 HBM 读取 \(BD + DF\) 字节，写回 \(BF\) 字节。</li> <li>总 OPs 和 bfloat16 情况相同；只是理论上 int8 的 OPs/s 更高。所以 FLOPs 仍是 $2BDF$。</li> <li>算术强度为 \(2BDF / (BD + DF + BF)\)。若同样假设 \(B \ll D\) 且 \(B \ll F\)，可近似为 \(2B\)，也就是说判据变成 $B &gt; \text{HBM 的 int8 峰值算术强度} / 2$。代入给定数字，int8 的峰值算术强度为 <code class="language-plaintext highlighter-rouge">3.94e14 / 8.1e11 = 486</code>，因此 $B &gt; 486 / 2 = 243$。你会发现几乎没变！</li> <li>\(T_\text{math} = 2BDF / 3.94e14\)，\(T_\text{comms} = (BD + DF + BF) / 8.1e11\)。因此合理下界是 \(\max(T_\text{math}, T_\text{comms})\)，上界是 \(T_\text{math} + T_\text{comms}\)。</li> </ol> </details> <p><strong>问题 2（int8 权重 + bf16 激活）：</strong>实践中，权重和激活往往会用不同的量化策略：我们可能把权重存得很低精度，但激活（以及计算）保留较高精度。假设我们把权重量化为 int8，但激活（以及计算）仍用 bfloat16。batch size 多大时会变成算力受限？假设 bfloat16 峰值为 <code class="language-plaintext highlighter-rouge">1.97e14</code> FLOPs/s。</p> <p><em>提示：这对应 <code class="language-plaintext highlighter-rouge">bfloat16[B, D] * int8[D, F] -&gt; bfloat16[B, F]</code>，其中 $B$ 就是“batch size”。</em></p> <details><summary>点此查看答案</summary> <p>同样假设 B 很小，我们仍然需要做 2BDF 次 bfloat16 FLOPs，但权重只有 DF（而 bfloat16 权重会是 2DF）。这意味着当 \(2B &gt; 240\)，也就是 \(B &gt; 120\) 时就会进入算力受限。门槛大幅降低：如果我们能把权重量化到 int8（这通常比较容易），但计算仍按 bfloat16 跑，就能获得一个相当实在的效率提升（当然，如果连 OPs 都能按 int8 跑会更好）。</p> </details> <p><strong>问题 3：</strong>沿用问题 2 的设定，分别在 $F = D = 4096$ 与 $F = D = 1024$ 两种情况下，画出“峰值 FLOPs/s 随 $B$ 变化”的屋顶线图。<em>请使用精确的加载字节数，而不是近似。</em></p> <details><summary>点此查看答案</summary> <p>对应的图如下：</p> <figure> <picture> <source class="responsive-img-srcset" srcset="/scaling-book/assets/img/roofline-plot-q3-480.webp 480w,/scaling-book/assets/img/roofline-plot-q3-800.webp 800w,/scaling-book/assets/img/roofline-plot-q3-1400.webp 1400w," type="image/webp" sizes="95vw"></source> <img src="/scaling-book/assets/img/roofline-plot-q3.png" class="img-fluid img-small" width="100%" height="auto" loading="lazy" onerror="this.onerror=null; $('.responsive-img-srcset').remove();"> </picture> </figure> <p>注意：两种设置最终都能达到硬件峰值 FLOPs/s，但更大的 D/F 会更早“吃满”。当 D=F=1024 时，临界 batch size 几乎翻倍。生成这张图的代码如下：</p> <div class="language-py highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kn">import</span> <span class="n">matplotlib.pyplot</span> <span class="k">as</span> <span class="n">plt</span>
+<span class="kn">import</span> <span class="n">numpy</span> <span class="k">as</span> <span class="n">np</span>
+
+<span class="n">bs</span> <span class="o">=</span> <span class="n">np</span><span class="p">.</span><span class="nf">arange</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">512</span><span class="p">)</span>
+
+<span class="k">def</span> <span class="nf">roofline</span><span class="p">(</span><span class="n">B</span><span class="p">,</span> <span class="n">D</span><span class="p">,</span> <span class="n">F</span><span class="p">):</span>
+  <span class="n">total_flops</span> <span class="o">=</span> <span class="mi">2</span><span class="o">*</span><span class="n">B</span><span class="o">*</span><span class="n">D</span><span class="o">*</span><span class="n">F</span>
+  <span class="n">flops_time</span> <span class="o">=</span> <span class="n">total_flops</span> <span class="o">/</span> <span class="mf">1.97e14</span>
+  <span class="n">comms_time</span> <span class="o">=</span> <span class="p">(</span><span class="mi">2</span><span class="o">*</span><span class="n">B</span><span class="o">*</span><span class="n">D</span> <span class="o">+</span> <span class="n">D</span><span class="o">*</span><span class="n">F</span> <span class="o">+</span> <span class="mi">2</span><span class="o">*</span><span class="n">B</span><span class="o">*</span><span class="n">F</span><span class="p">)</span> <span class="o">/</span> <span class="mf">8.2e11</span>
+  <span class="n">total_time</span> <span class="o">=</span> <span class="n">np</span><span class="p">.</span><span class="nf">maximum</span><span class="p">(</span><span class="n">flops_time</span><span class="p">,</span> <span class="n">comms_time</span><span class="p">)</span>
+  <span class="k">return</span> <span class="n">total_flops</span> <span class="o">/</span> <span class="n">total_time</span>
+
+<span class="n">roofline_big</span> <span class="o">=</span> <span class="nf">roofline</span><span class="p">(</span><span class="n">bs</span><span class="p">,</span> <span class="mi">4096</span><span class="p">,</span> <span class="mi">4096</span><span class="p">)</span>
+<span class="n">roofline_small</span> <span class="o">=</span> <span class="nf">roofline</span><span class="p">(</span><span class="n">bs</span><span class="p">,</span> <span class="mi">1024</span><span class="p">,</span> <span class="mi">1024</span><span class="p">)</span>
+
+<span class="n">plt</span><span class="p">.</span><span class="nf">figure</span><span class="p">(</span><span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">8</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+<span class="n">plt</span><span class="p">.</span><span class="nf">plot</span><span class="p">(</span><span class="n">bs</span><span class="p">,</span> <span class="n">roofline_big</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="sh">'</span><span class="s">F=D=4096</span><span class="sh">'</span><span class="p">)</span>
+<span class="n">plt</span><span class="p">.</span><span class="nf">plot</span><span class="p">(</span><span class="n">bs</span><span class="p">,</span> <span class="n">roofline_small</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="sh">'</span><span class="s">F=D=1024</span><span class="sh">'</span><span class="p">)</span>
+<span class="n">plt</span><span class="p">.</span><span class="nf">legend</span><span class="p">()</span>
+<span class="n">plt</span><span class="p">.</span><span class="nf">xlabel</span><span class="p">(</span><span class="sh">'</span><span class="s">batch size</span><span class="sh">'</span><span class="p">)</span>
+<span class="n">plt</span><span class="p">.</span><span class="nf">ylabel</span><span class="p">(</span><span class="sh">'</span><span class="s">peak bfloat16 FLOPs/s on TPU v5e</span><span class="sh">'</span><span class="p">)</span>
+<span class="n">plt</span><span class="p">.</span><span class="nf">grid</span><span class="p">()</span>
+</code></pre></div></div> </details> <p><strong>问题 4：</strong>如果我们想做 $\text{int8[B, D]} *_D \text{int8[B, D, F]} \rightarrow \text{int8[B, F]}$，也就是设想每个 batch 元素都有一张不同的矩阵，那么这个操作的算术强度是多少？</p> <details><summary>点此查看答案</summary> <p>先分别算总 FLOPs 与总通信字节数。</p> <ol> <li>总 FLOPs：本质上不变，因为我们还是在做同样数量的 \(BD \times DF\) matmul（第 4 节会更详细讨论），所以仍然是 \(2BDF\)。</li> <li>总通信：这次大得多：\(BD + BDF + BF\)。</li> <li>因此算术强度为 \(2BDF / (BD + BDF + BF)\)。由于分母里 \(BDF\) 占主导，近似为 \(2\)。也就是说它几乎不随 batch size 变化，而是近似常数。这很糟糕：意味着不管怎么调，你基本都会是通信受限。</li> </ol> </details> <p><strong>问题 5（GPU 的内存屋顶线）：</strong>使用 NVIDIA 给出的 <a href="https://www.nvidia.com/en-us/data-center/h100/" rel="external nofollow noopener" target="_blank">H100 SXM 规格表</a>，计算在 H100 上 bfloat16 的矩阵乘要到多大的 batch size 才会进入算力受限。<em>注意：Tensor Core 的 FLOPs 数字带了“结构化稀疏（structured sparsity）”前提，因此标称值是实际可达（不带稀疏）的两倍。</em></p> <details><summary>点此查看答案</summary> <p>从规格表可见，bfloat16 的标称 FLOPs 是 <code class="language-plaintext highlighter-rouge">1.979e15</code> FLOPs/s，并带有 “with sparsity” 的注释。去掉稀疏后，真实可达值约为它的一半，也就是接近 <code class="language-plaintext highlighter-rouge">1e15</code> FLOPs/s。内存带宽为 3.35TB/s，即 <code class="language-plaintext highlighter-rouge">3.35e12</code> 字节/s。因此临界 $B_\text{crit}$ 约为 <code class="language-plaintext highlighter-rouge">1e15 / 3.35e12 = 298</code>，和 TPU 的结果很接近。</p> </details> <h3 class="next-section">第一部分就到这里！第二部分我们会看真实 TPU 如何处理 FLOPs 与通信，<a href="../tpus">点这里进入</a>。</h3> </d-article> <d-appendix> <d-footnote-list></d-footnote-list> <d-citation-list></d-citation-list> <div class="base-grid appendix-entry"> <h3 style="grid-column: 0;">Miscellaneous</h3> <p class="author-footnote" style="grid-column: text;"><sup>*</sup>Work done at Google DeepMind, now at MatX.</p> </div> <div class="base-grid appendix-entry"> <h3 style="grid-column: 0;">Citation</h3> <p class="author-footnote">For attribution in academic contexts, please cite this work as:</p> <div class="author-footnote"> <div class="language-bibtex highlighter-rouge"><div class="highlight"><pre class="highlight"><code>    <span class="c">Austin et al., "How to Scale Your Model", Google DeepMind, online, 2025.</span>
+</code></pre></div></div> </div> <p class="author-footnote">or as a BibTeX entry:</p> <div class="author-footnote"> <div class="language-bibtex highlighter-rouge"><div class="highlight"><pre class="highlight"><code>    <span class="nc">@article</span><span class="p">{</span><span class="nl">scaling-book</span><span class="p">,</span>
+      <span class="na">title</span> <span class="p">=</span> <span class="s">{How to Scale Your Model}</span><span class="p">,</span>
+      <span class="na">author</span> <span class="p">=</span> <span class="s">{Austin, Jacob and Douglas, Sholto and Frostig, Roy and Levskaya, Anselm and Chen, Charlie and Vikram, Sharad
+      and Lebron, Federico and Choy, Peter and Ramasesh, Vinay and Webson, Albert and Pope, Reiner}</span><span class="p">,</span>
+      <span class="na">publisher</span> <span class="p">=</span> <span class="s">{Google DeepMind}</span><span class="p">,</span>
+      <span class="na">howpublished</span> <span class="p">=</span> <span class="s">{Online}</span><span class="p">,</span>
+      <span class="na">note</span> <span class="p">=</span> <span class="s">{Retrieved from https://jax-ml.github.io/scaling-book/}</span><span class="p">,</span>
+      <span class="na">year</span> <span class="p">=</span> <span class="s">{2025}</span>
+    <span class="p">}</span>
+</code></pre></div></div> </div> </div> </d-appendix> <d-bibliography src="/scaling-book/assets/bibliography/main.bib"></d-bibliography> <div id="giscus_thread" style="max-width: 930px; margin: 0 auto;"> <script>
+      let giscusTheme = determineComputedTheme();
+      let giscusAttributes = {
+        src: 'https://giscus.app/client.js',
+        'data-repo': 'jax-ml/scaling-book',
+        'data-repo-id': '',
+        'data-category': 'General',
+        'data-category-id': '',
+        'data-mapping': 'title',
+        'data-strict': '1',
+        'data-reactions-enabled': '1',
+        'data-emit-metadata': '0',
+        'data-input-position': 'bottom',
+        'data-theme': giscusTheme,
+        'data-loading': '1',
+        'data-lang': 'en',
+        crossorigin: 'anonymous',
+        async: '',
+      };
+
+      let giscusScript = document.createElement('script');
+      Object.entries(giscusAttributes).forEach(([key, value]) => giscusScript.setAttribute(key, value));
+      document.getElementById('giscus_thread').appendChild(giscusScript);
+    </script> <noscript>Please enable JavaScript to view the <a href="http://giscus.app/?ref_noscript" rel="external nofollow noopener" target="_blank">comments powered by giscus.</a> </noscript> </div> </div> <footer class="sticky-bottom mt-5" role="contentinfo"> <div class="container"> © Copyright 2026 . Powered by <a href="https://jekyllrb.com/" target="_blank" rel="external nofollow noopener">Jekyll</a> with <a href="https://github.com/alshedivat/al-folio" rel="external nofollow noopener" target="_blank">al-folio</a> theme. Hosted by <a href="https://pages.github.com/" target="_blank" rel="external nofollow noopener">GitHub Pages</a>. </div> </footer> <script src="https://cdn.jsdelivr.net/npm/jquery@3.6.0/dist/jquery.min.js" integrity="sha256-/xUj+3OJU5yExlq6GSYGSHk7tPXikynS7ogEvDej/m4=" crossorigin="anonymous"></script> <script src="/scaling-book/assets/js/bootstrap.bundle.min.js"></script> <script src="https://cdn.jsdelivr.net/npm/mdbootstrap@4.20.0/js/mdb.min.js" integrity="sha256-NdbiivsvWt7VYCt6hYNT3h/th9vSTL4EDWeGs5SN3DA=" crossorigin="anonymous"></script> <script defer src="https://cdn.jsdelivr.net/npm/medium-zoom@1.1.0/dist/medium-zoom.min.js" integrity="sha256-ZgMyDAIYDYGxbcpJcfUnYwNevG/xi9OHKaR/8GK+jWc=" crossorigin="anonymous"></script> <script defer src="/scaling-book/assets/js/zoom.js?85ddb88934d28b74e78031fd54cf8308"></script> <script src="/scaling-book/assets/js/no_defer.js?2781658a0a2b13ed609542042a859126"></script> <script defer src="/scaling-book/assets/js/common.js?e0514a05c5c95ac1a93a8dfd5249b92e"></script> <script defer src="/scaling-book/assets/js/copy_code.js?12775fdf7f95e901d7119054556e495f" type="text/javascript"></script> <script defer src="/scaling-book/assets/js/jupyter_new_tab.js?d9f17b6adc2311cbabd747f4538bb15f"></script> <script defer type="text/javascript" id="MathJax-script" src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js" integrity="sha256-MASABpB4tYktI2Oitl4t+78w/lyA+D7b/s9GEP0JOGI=" crossorigin="anonymous"></script> <script src="/scaling-book/assets/js/mathjax-setup.js?70d799092f862ad98c7876aa47712e20"></script> <script defer src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6" crossorigin="anonymous"></script> <script defer src="/scaling-book/assets/js/progress-bar.js?2f30e0e6801ea8f5036fa66e1ab0a71a" type="text/javascript"></script> <script src="/scaling-book/assets/js/vanilla-back-to-top.min.js?f40d453793ff4f64e238e420181a1d17"></script> <script>
+    addBackToTop();
+  </script> </body> </html>
